@@ -19,11 +19,23 @@
 #    That is 12 IR + 20 UVIS = 32 PSFs, taking roughly 1-2 minutes. A MANIFEST.csv lists every case and the
 #    field-dependent Zernikes TinyTim applied there.
 #
+#    The suite also generates ACS cases:
+#      ACS/WFC1 (upper chip) and ACS/WFC2 (lower chip), each 4096x2048: filters F435W, F475W, F606W, F814W,
+#        plus monochromatic 600 nm; positions (2048,1024) chip center and one corner (WFC2 (100,100),
+#        WFC1 (4000,1950))
+#      ACS/SBC (1024x1024): filters F122M, F140LP, F165LP, plus monochromatic 150 nm;
+#        positions (512,512) center, (50,50) lower-left, (960,960) upper-right
+#    That is 20 WFC + 12 SBC = 32 more PSFs (the whole suite takes roughly 2.5 minutes).
+#
 # 2) Single PSF:
-#      hst_make_tinytim_reference_psfs.sh -c ir|uvis1|uvis2 [-f FILTER | -m WAVELENGTH_NM] [-x X] [-y Y]
+#      hst_make_tinytim_reference_psfs.sh -c CAMERA [-f FILTER | -m WAVELENGTH_NM] [-x X] [-y Y]
 #                             [-s SPECTRUM_NUM] [-d DIAMETER_ARCSEC] [-z DESPACE_MICRONS]
 #                             [-r ROOTNAME] [-o OUTDIR]
-#    Defaults: F160W (IR) or F606W (UVIS), chip center, spectrum 13, 3.0", despace 0.
+#    CAMERA is INSTRUMENT_DETECTOR, so the instrument is always explicit:
+#      wfc3_ir, wfc3_uvis1, wfc3_uvis2   (WFC3 detectors; the short forms ir, uvis1, uvis2 also work)
+#      acs_wfc1, acs_wfc2, acs_sbc       (detectors of ACS: WFC1 and WFC2 are the two chips of the ACS Wide
+#                                         Field Channel, which is not related to WFC3)
+#    Defaults: F160W (wfc3_ir), F606W (UVIS, ACS WFC) or F140LP (acs_sbc), detector center, spectrum 13, 3.0", despace 0.
 #
 # Outputs per case, in OUTDIR (default /tmp/tinytim_ref):
 #   ROOT.par         tiny1 parameter file (contains the full .pup/.tab; edit it to change aberrations)
@@ -50,7 +62,7 @@ fi
 REPO="$(cd "$TINYTIM" && pwd)"
 export TINYTIM="$REPO"
 
-usage() { sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; }
 
 CAMERA=""; FILTER=""; MONO=""; X=""; Y=""; SPEC=13; DIAM=3.0; DESPACE=0
 ROOT=""; OUTDIR="/tmp/tinytim_ref"; SUITE=0
@@ -100,7 +112,10 @@ run_one() {
     ir)    pre='23\n' ;;
     uvis1) pre='22\n1\n' ;;
     uvis2) pre='22\n2\n' ;;
-    *) echo "Unknown camera '$cam' (use ir, uvis1, uvis2)" >&2; return 1 ;;
+    acs_wfc1) pre='15\n1\n' ;;
+    acs_wfc2) pre='15\n2\n' ;;
+    acs_sbc)  pre='18\n' ;;
+    *) echo "Unknown camera '$cam' (use wfc3_ir, wfc3_uvis1, wfc3_uvis2, acs_wfc1, acs_wfc2, acs_sbc)" >&2; return 1 ;;
   esac
   # tiny1 prompts: camera [+ chip], position, filter or mono+wavelength,
   # spectrum (list choice 1 + number; skipped for mono), diameter, despace, rootname.
@@ -153,12 +168,30 @@ if [ "$SUITE" -eq 1 ]; then
     for f in f275w f438w f606w f814w; do run_one "$1" "$f" "" "$2" "$3" "${1}_${f}_$4"; done
     run_one "$1" "" 600 "$2" "$3" "${1}_mono600_$4"
   done
+  echo ">> Generating standard ACS reference suite (WFC1, WFC2, SBC)"
+  # WFC1 = upper chip, WFC2 = lower chip (each 4096x2048)
+  WFC_POS=("acs_wfc2 2048 1024 ctr" "acs_wfc2 100 100 ll" "acs_wfc1 2048 1024 ctr" "acs_wfc1 4000 1950 ur")
+  for p in "${WFC_POS[@]}"; do
+    set -- $p
+    for f in f435w f475w f606w f814w; do run_one "$1" "$f" "" "$2" "$3" "${1}_${f}_$4"; done
+    run_one "$1" "" 600 "$2" "$3" "${1}_mono600_$4"
+  done
+  SBC_POS=("512 512 ctr" "50 50 ll" "960 960 ur")
+  for p in "${SBC_POS[@]}"; do
+    set -- $p
+    for f in f122m f140lp f165lp; do run_one acs_sbc "$f" "" "$1" "$2" "acs_sbc_${f}_$3"; done
+    run_one acs_sbc "" 150 "$1" "$2" "acs_sbc_mono150_$3"
+  done
 else
-  CAMERA="${CAMERA:-ir}"
+  CAMERA="${CAMERA:-wfc3_ir}"
+  case "$CAMERA" in  # WFC3 detectors keep their short internal names (ir, uvis1, uvis2) in file names
+    wfc3_ir|wfc3_uvis1|wfc3_uvis2) CAMERA="${CAMERA#wfc3_}" ;;
+  esac
   case "$CAMERA" in
     ir)  X="${X:-507}";  Y="${Y:-507}";  DEF_FILTER=f160w ;;
-    uvis1|uvis2) X="${X:-2048}"; Y="${Y:-1024}"; DEF_FILTER=f606w ;;
-    *) echo "Unknown camera '$CAMERA' (use ir, uvis1, uvis2)" >&2; exit 1 ;;
+    uvis1|uvis2|acs_wfc1|acs_wfc2) X="${X:-2048}"; Y="${Y:-1024}"; DEF_FILTER=f606w ;;
+    acs_sbc) X="${X:-512}"; Y="${Y:-512}"; DEF_FILTER=f140lp ;;
+    *) echo "Unknown camera '$CAMERA' (use wfc3_ir, wfc3_uvis1, wfc3_uvis2, acs_wfc1, acs_wfc2, acs_sbc)" >&2; exit 1 ;;
   esac
   if [ -z "$MONO" ]; then FILTER="${FILTER:-$DEF_FILTER}"; fi
   if [ -z "$ROOT" ]; then
