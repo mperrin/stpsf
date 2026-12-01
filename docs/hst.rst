@@ -168,7 +168,7 @@ Advanced Camera for Surveys (ACS)
    Example polychromatic PSFs with detector effects for the two chips of the ACS Wide Field Channel (F606W) and for the
    Solar Blind Channel (F140LP), at the default position on each detector. Log-scaled intensity.
 
-The ACS model works in the same way as WFC3, and shares its optical model, options and conventions (see the
+The ACS model works in the same way as WFC3, and uses a similar optical model setup, options, and conventions (see the
 sections above); only the differences are described here. ::
 
     >>> acs = stpsf.ACS()
@@ -178,17 +178,17 @@ sections above); only the differences are described here. ::
 The High Resolution Channel (HRC) has been inoperative since 2007 and is not modeled, although its Tiny Tim
 parameters are kept in the data files.
 
-Do not confuse the ACS Wide Field Channel (``WFC``) with WFC3. In STPSF, detector names identify the chips of ACS, and
+Do not confuse the ACS Wide Field Channel (``WFC``) with WFC3. In STPSF, detector names ``WFC1`` and ``WFC2`` identify the chips of ACS, and
 ``WFC3`` is a separate instrument.
 
-Channels, detectors and filters
--------------------------------
+Channels, detectors, and filters
+--------------------------------
 
 The Wide Field Channel has two 2048 by 4096 pixel chips, ``WFC1`` (the upper chip) and ``WFC2`` (the lower chip), and
 the Solar Blind Channel has one 1024 by 1024 pixel detector, ``SBC``. As for WFC3, setting a filter switches to the
-channel that contains it (keeping the current chip when moving between WFC filters, and going to ``WFC1`` otherwise),
+channel that contains it (keeping the current chip when moving between WFC filters, and defaulting to ``WFC1`` otherwise),
 and setting a detector sets the channel. The filters of each channel are in ``acs.wfc_filter_list`` and
-``acs.sbc_filter_list``. ::
+``acs.sbc_filter_list``, and ``acs.filter_list`` gives the combined list of all available filters. ::
 
     >>> acs.filter = 'F814W'
     >>> acs.detector = 'WFC2'
@@ -209,14 +209,15 @@ offset of 4 (in units of 40.96 pixels for WFC, 10.24 for SBC) added to the posit
 Tiny Tim; the model reproduces it. For WFC1, the polynomials for astigmatism and coma use a position with 2048 pixels
 added to Y. The SBC has no field-dependent focus applied by Tiny Tim.
 
-Detector effects
-----------------
+Detector effects and Distortion
+-------------------------------
 
-* The geometric distortion of the SIAF is applied.
+* Geometric distortion is applied based on current pySIAF distortion polynomials. These are slightly different from, 
+  but very close to, the older distortion polynomial coefficients used in TinyTim.
 * On the WFC channel, a 3 by 3 pixel charge diffusion kernel is applied, interpolated in wavelength between Tiny Tim's
-  kernels at 0.435, 0.55 and 0.814 micron, and dependent on the position as in Tiny Tim. It is switched off with
+  kernels at 0.435, 0.55 and 0.814 micron, and dependent on the detector position as in Tiny Tim. This can optionally be switched off with
   ``acs.options['add_charge_diffusion'] = False``.
-* The SBC has no kernel.
+* The SBC has no charge diffusion kernel.
 
 .. note::
 

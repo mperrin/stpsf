@@ -33,8 +33,11 @@ A few details are worth keeping in mind for this comparison:
   its exact pixel scale for ``tiny2`` (set ``pixelscale`` to the "Integrated PSF scaling" value in the ``tiny1`` ``.par`` file).  ``tiny3`` output is on the SIAF pixel scale. The SIAF pixel scales are not those of Tiny Tim's nominal 0.13 and 0.04
   arcsec, as the pixels are not square on the sky.
 
+WFC3
+====
+
 Wavefront and pupil
-===================
+-------------------
 
 The wavefront error and pupil were compared with the maps that Tiny Tim itself writes out (its pupil, and its wavefront
 including the mirror maps, the field-dependent aberrations and the secondary mirror shift). At the four positions
@@ -44,7 +47,7 @@ within 0.15%. The field-dependent Zernike terms for focus, astigmatism and coma,
 cases, agree with those recorded by Tiny Tim to 1e-4 waves.
 
 PSFs without distortion (``tiny2``)
-===================================
+-----------------------------------
 
 The undistorted PSFs agree very closely. Differences between STPSF and Tiny Tim are given as a fraction of Tiny Tim's
 peak pixel value.
@@ -83,7 +86,7 @@ Centroids agree to about 0.003 pixel.
    As above, for WFC3/UVIS1 F606W at position (4000, 1950).
 
 PSFs with distortion and detector effects (``tiny3``)
-=====================================================
+-----------------------------------------------------
 
 After distortion, and the inter-pixel capacitance (IR) or charge diffusion (UVIS) kernels, the agreement is less close,
 by up to about 3% of the peak (RMS of 0.01% to 0.12% of the peak). These differences are concentrated in the core of the
@@ -101,7 +104,7 @@ PSF, which is undersampled, and at the edges of the image. Centroids agree to ab
    image, and the sharp drop in its radial profile, are an artifact of its distortion mapping.
 
 Sources of the remaining differences
-====================================
+------------------------------------
 
 **The pupil.** Tiny Tim draws its pupil with 8 by 8 subsampling and then rotates it with bilinear interpolation, which
 softens the edges and gives it an open area about 0.09% larger than the exact geometry that STPSF uses. This is the
@@ -121,6 +124,59 @@ mentioned above.
 SIAF, by up to about an arcsecond. STPSF uses the current SIAF as implemented in PySIAF, which uses updated values relative to the legacy values
 used in Tiny Tim. The effect on the PSF is small.
 
+Note that these sources of remaining differences also apply in general to the ACS model, as well as to WFC3. 
+
+ACS
+===
+
+The ACS models (WFC1, WFC2 and SBC) were compared in the same way, for 14 field positions and, for the PSFs, 11
+undistorted and 9 distorted reference cases (monochromatic and G8V PSFs in a range of filters, at the center and corners
+of each detector).
+
+Wavefront and pupil
+-------------------
+
+The field-dependent Zernike terms agree with those that ``tiny1`` records to 6e-5 waves, and the wavefront
+error maps from ``tiny2`` to 0.06 nm RMS. The pupils match ``tiny2``'s own pupil dumps. For the SBC, ``tiny1``
+reports a field-dependent focus term in its output that however ``tiny2`` does not apply; the STPSF model follows the ``tiny2`` 
+behavior.
+
+PSFs without distortion (``tiny2``)
+-----------------------------------
+
+Undistorted PSFs agree to within at most 0.13% of the peak for the WFC (RMS 0.003%) and 0.27% for the SBC (RMS 0.001%).
+
+.. figure:: ./hst_figures/validation_acs_wfc1_f606w_tiny2.png
+   :alt: Comparison of STPSF and Tiny Tim for ACS/WFC1 F606W.
+
+   STPSF and Tiny Tim, undistorted, for ACS/WFC1 F606W at position (4000, 1950).
+
+PSFs with distortion and detector effects (``tiny3``)
+-----------------------------------------------------
+
+Distorted PSFs with charge diffusion agree to at most 3.1% of the peak for the WFC (RMS 0.05%) and
+1.1% for the SBC (RMS 0.01%), concentrated in the undersampled core, as for WFC3. 
+
+This precision holds only when the Tiny Tim distortion error described below is
+reproduced, which is the default behavior. Without it, the difference reaches
+22% to 34% of the peak at the upper-right corner of WFC1 due a small shift of
+the PSF core. 
+
+Note that the ``tiny3`` images for even-sized fields are centered at half
+the image size rather than on a pixel, so comparisons are best done using an
+odd ``fov_pixels`` and cropping, which is the case for the validation examples
+shown here.
+
+.. figure:: ./hst_figures/validation_acs_wfc1_f606w_tiny3.png
+   :alt: Comparison of STPSF and Tiny Tim distorted ACS/WFC1 PSFs.
+
+   The same PSF after distortion and charge diffusion, compared with ``tiny3``.
+
+.. figure:: ./hst_figures/validation_acs_sbc_f122m_tiny3.png
+   :alt: Comparison of STPSF and Tiny Tim distorted ACS/SBC PSFs.
+
+   STPSF and Tiny Tim for ACS/SBC F122M, after distortion.
+
 Tiny Tim behaviors that are reproduced
 ======================================
 
@@ -138,40 +194,6 @@ described in the documentation of the :py:mod:`stpsf.hst` module.
 * For ACS, Tiny Tim's distortion step contains a coding error (a term of the Y polynomial with the wrong powers) that
   shifts the PSF along Y by up to about 0.4 pixel away from the center of the detector
   (``tinytim_distortion_shift``; see :doc:`hst`).
-
-ACS
-===
-
-The ACS models (WFC1, WFC2 and SBC) were compared in the same way, for 14 field positions and, for the PSFs, 11
-undistorted and 9 distorted reference cases (monochromatic and G8V PSFs in a range of filters, at the center and corners
-of each detector).
-
-* The field-dependent Zernike terms agree with those that ``tiny1`` records to 6e-5 waves, and the wavefront
-  error maps from ``tiny2`` to 0.06 nm RMS. The pupils match ``tiny2``'s own pupil dumps. For the SBC, ``tiny1``
-  reports a field-dependent focus term in its output that ``tiny2`` does not apply, and the model follows ``tiny2``.
-* Undistorted PSFs (``tiny2``) agree to at most 0.13% of the peak for the WFC (RMS 0.003%) and 0.27% for the SBC (RMS
-  0.001%).
-* Distorted PSFs with charge diffusion (``tiny3``) agree to at most 3.1% of the peak for the WFC (RMS 0.05%) and
-  1.1% for the SBC (RMS 0.01%), concentrated in the undersampled core, as for WFC3. This holds only when the Tiny Tim
-  distortion error described above is reproduced. Without it, the difference reaches 22% to 34% of the peak
-  at the upper-right corner of WFC1.
-* The ``tiny3`` images for even-sized fields are centered at half the image size rather than on a pixel, so they
-  should be compared using an odd ``fov_pixels`` and cropping, as for the other comparisons.
-
-.. figure:: ./hst_figures/validation_acs_wfc1_f606w_tiny2.png
-   :alt: Comparison of STPSF and Tiny Tim for ACS/WFC1 F606W.
-
-   STPSF and Tiny Tim, undistorted, for ACS/WFC1 F606W at position (4000, 1950).
-
-.. figure:: ./hst_figures/validation_acs_wfc1_f606w_tiny3.png
-   :alt: Comparison of STPSF and Tiny Tim distorted ACS/WFC1 PSFs.
-
-   The same PSF after distortion and charge diffusion, compared with ``tiny3``.
-
-.. figure:: ./hst_figures/validation_acs_sbc_f122m_tiny3.png
-   :alt: Comparison of STPSF and Tiny Tim distorted ACS/SBC PSFs.
-
-   STPSF and Tiny Tim for ACS/SBC F122M, after distortion.
 
 Reproducing the comparisons
 ===========================
