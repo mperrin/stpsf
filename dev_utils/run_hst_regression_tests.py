@@ -355,3 +355,52 @@ def test_wfc3_uvis_polychromatic_vs_tinytim(filt, det, x, y, label, plot=False):
     if plot:
         _plot_vs_tinytim(t3, psf, f'WFC3/{det} {filt} G8V, {label} {x, y}: tiny3 (SIAF distortion + charge diffusion)')
     _assert_psfs_match(psf, t3, 5e-2, 1e-3)
+
+
+# (root, detector, filter, mono wavelength in m or None, x, y); tolerances are about 2x the measured differences
+_ACS_TINY2_CASES = [
+    ('acs_wfc2_mono600_ctr', 'WFC2', 'F606W', 600e-9, 2048, 1024), ('acs_wfc1_mono600_ur', 'WFC1', 'F606W', 600e-9, 4000, 1950),
+    ('acs_wfc2_mono600_ll', 'WFC2', 'F606W', 600e-9, 100, 100),
+    ('acs_wfc2_f435w_ctr', 'WFC2', 'F435W', None, 2048, 1024), ('acs_wfc2_f814w_ctr', 'WFC2', 'F814W', None, 2048, 1024),
+    ('acs_wfc1_f606w_ur', 'WFC1', 'F606W', None, 4000, 1950), ('acs_wfc2_f475w_ll', 'WFC2', 'F475W', None, 100, 100),
+    ('acs_sbc_mono150_ctr', 'SBC', 'F140LP', 150e-9, 512, 512), ('acs_sbc_mono150_ur', 'SBC', 'F140LP', 150e-9, 960, 960),
+    ('acs_sbc_f122m_ctr', 'SBC', 'F122M', None, 512, 512), ('acs_sbc_f165lp_ll', 'SBC', 'F165LP', None, 50, 50),
+]
+
+
+@pytest.mark.parametrize(('root', 'det', 'filt', 'mono', 'x', 'y'), _ACS_TINY2_CASES)
+def test_acs_tiny2_vs_tinytim(root, det, filt, mono, x, y, plot=False):
+    """Monochromatic and G8V polychromatic (with TinyTim's wavelengths) ACS PSFs match TinyTim's undistorted tiny2
+    output; the maximum difference is 1.3e-3 (WFC) and 2.7e-3 (SBC) of the peak."""
+    ref_dir, g8v = _tinytim_inputs()
+    tt = fits.getdata(os.path.join(ref_dir, root + '00_psf.fits')).astype(float)
+    n = tt.shape[0]
+    acs = _acs(det, x, y, filt)
+    acs.pixelscale = float(_par_value(os.path.join(ref_dir, root + '.par'), 'Integrated PSF scaling'))
+    if mono:
+        psf = acs.calc_psf(monochromatic=mono, fov_pixels=n + 1, oversample=8)['DET_SAMP'].data[:n, :n]
+    else:
+        acs.tinytim_wavelengths = True
+        psf = acs.calc_psf(source=g8v, fov_pixels=n + 1, oversample=8)['DET_SAMP'].data[:n, :n]
+    if plot:
+        _plot_vs_tinytim(tt, psf, f'ACS/{det} {filt} {root}: tiny2')
+    _assert_psfs_match(psf, tt, 5.5e-3 if det == 'SBC' else 2.7e-3, 2.2e-5 if det == 'SBC' else 6.5e-5)
+
+
+@pytest.mark.parametrize(('root', 'det', 'filt', 'x', 'y'), [
+    ('acs_wfc2_f435w_ctr', 'WFC2', 'F435W', 2048, 1024), ('acs_wfc2_f814w_ctr', 'WFC2', 'F814W', 2048, 1024),
+    ('acs_sbc_f122m_ctr', 'SBC', 'F122M', 512, 512), ('acs_sbc_f165lp_ctr', 'SBC', 'F165LP', 512, 512),
+])
+def test_acs_weights_vs_tinytim(root, det, filt, x, y):
+    """The wavelengths and weights match those TinyTim wrote to its .par file (which has 6 digits), after applying
+    the "smart skip" of low-weight wavelengths that tiny2 does at run time (the .par lists all of them)"""
+    ref_dir, g8v = _tinytim_inputs()
+    with open(os.path.join(ref_dir, root + '.par')) as f:
+        expected = np.array([line.split()[:2] for line in f if '# Wavelength' in line], dtype=float)
+    expected = expected[expected[:, 1] >= 0.01 * expected[:, 1].max()]
+    expected[:, 1] /= expected[:, 1].sum()
+    acs = _acs(det, x, y, filt)
+    acs.tinytim_wavelengths = True
+    wavelengths, weights = acs._get_weights(source=g8v)
+    assert np.allclose(wavelengths * 1e6, expected[:, 0], atol=1e-5)
+    assert np.allclose(weights, expected[:, 1], atol=2e-6)
