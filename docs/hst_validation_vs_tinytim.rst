@@ -5,7 +5,7 @@ Hubble Models: Validation Against Tiny Tim
 The first phase of the :doc:`HST models <hst>` aims to reproduce the output of
 `Tiny Tim <https://www.stsci.edu/hst/instrumentation/focus-and-pointing/focus/tiny-tim-hst-psf-modeling>`_, so the
 models have been compared with Tiny Tim's own output in some detail. This page summarizes the comparisons, and the
-small differences that remain. For WFC3, the PSFs agree with Tiny Tim's undistorted output to within about 0.1% of the
+small differences that remain. For both WFC3 and ACS, the PSFs agree with Tiny Tim's undistorted output to within about 0.1% to 0.3% of the
 peak pixel, and to a few percent of the peak after distortion.
 
 The implementation in STPSF is intentionally not a direct line-for-line port of the algorithms in Tiny Tim; rather it is a 
@@ -133,6 +133,45 @@ described in the documentation of the :py:mod:`stpsf.hst` module.
 * The annular Zernike terms use the same central obscuration (0.33) for the IR cold mask, whose obscuration is 0.354.
 * For UVIS charge diffusion, all wavelengths above 0.4 micron use the pair of kernels tabulated at 0.6 and 0.8 micron,
   so shorter wavelengths are extrapolated.
+* For ACS, the field-dependent polynomials have an offset of 4 of unknown origin, and for WFC1 a Y offset of 2048 pixels
+  for astigmatism and coma.
+* For ACS, Tiny Tim's distortion step contains a coding error (a term of the Y polynomial with the wrong powers) that
+  shifts the PSF along Y by up to about 0.4 pixel away from the center of the detector
+  (``tinytim_distortion_shift``; see :doc:`hst`).
+
+ACS
+===
+
+The ACS models (WFC1, WFC2 and SBC) were compared in the same way, for 14 field positions and, for the PSFs, 11
+undistorted and 9 distorted reference cases (monochromatic and G8V PSFs in a range of filters, at the center and corners
+of each detector).
+
+* The field-dependent Zernike terms agree with those that ``tiny1`` records to 6e-5 waves, and the wavefront
+  error maps from ``tiny2`` to 0.06 nm RMS. The pupils match ``tiny2``'s own pupil dumps. For the SBC, ``tiny1``
+  reports a field-dependent focus term in its output that ``tiny2`` does not apply, and the model follows ``tiny2``.
+* Undistorted PSFs (``tiny2``) agree to at most 0.13% of the peak for the WFC (RMS 0.003%) and 0.27% for the SBC (RMS
+  0.001%).
+* Distorted PSFs with charge diffusion (``tiny3``) agree to at most 3.1% of the peak for the WFC (RMS 0.05%) and
+  1.1% for the SBC (RMS 0.01%), concentrated in the undersampled core, as for WFC3. This holds only when the Tiny Tim
+  distortion error described above is reproduced. Without it, the difference reaches 22% to 34% of the peak
+  at the upper-right corner of WFC1.
+* The ``tiny3`` images for even-sized fields are centered at half the image size rather than on a pixel, so they
+  should be compared using an odd ``fov_pixels`` and cropping, as for the other comparisons.
+
+.. figure:: ./hst_figures/validation_acs_wfc1_f606w_tiny2.png
+   :alt: Comparison of STPSF and Tiny Tim for ACS/WFC1 F606W.
+
+   STPSF and Tiny Tim, undistorted, for ACS/WFC1 F606W at position (4000, 1950).
+
+.. figure:: ./hst_figures/validation_acs_wfc1_f606w_tiny3.png
+   :alt: Comparison of STPSF and Tiny Tim distorted ACS/WFC1 PSFs.
+
+   The same PSF after distortion and charge diffusion, compared with ``tiny3``.
+
+.. figure:: ./hst_figures/validation_acs_sbc_f122m_tiny3.png
+   :alt: Comparison of STPSF and Tiny Tim distorted ACS/SBC PSFs.
+
+   STPSF and Tiny Tim for ACS/SBC F122M, after distortion.
 
 Reproducing the comparisons
 ===========================
@@ -150,4 +189,5 @@ Each test that compares PSFs takes ``plot=True``, which makes figures like those
     sys.path.insert(0, 'dev_utils')
     import run_hst_regression_tests as regression
     regression.test_wfc3_ir_monochromatic_vs_tinytim(507, 507, 'ctr', plot=True)
+    regression.test_acs_tiny3_vs_tinytim('acs_sbc_f122m_ctr', 'SBC', 'F122M', 512, 512, plot=True)
 

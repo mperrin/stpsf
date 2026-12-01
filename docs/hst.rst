@@ -3,7 +3,8 @@ Hubble Instrument Model Details
 *******************************
 
 The :py:mod:`stpsf.hst` module enables simulations of the Hubble Space Telescope's
-:ref:`Wide Field Camera 3 (WFC3) <hst_wfc3>`, including both its IR and UVIS channels.
+:ref:`Wide Field Camera 3 (WFC3) <hst_wfc3>`, including both its IR and UVIS channels, and of the
+:ref:`Advanced Camera for Surveys (ACS) <hst_acs>`, including its Wide Field Channel (WFC) and Solar Blind Channel (SBC).
 Other HST instruments may be added in the future.
 
 
@@ -155,3 +156,72 @@ changes of the secondary mirror position, and Tiny Tim models it with a despace 
    instrument aberrations (about 9 nm RMS across the detector) is silently dropped, while the field-dependent
    astigmatism and coma are kept. With a nonzero despace, the field-dependent focus is applied. Set
    ``wfc3.tinytim_skip_zero_terms = False`` to always include it. See :doc:`hst_validation_vs_tinytim`.
+
+.. _hst_acs:
+
+Advanced Camera for Surveys (ACS)
+=================================
+
+.. figure:: ./hst_figures/hst_acs_example_psfs.png
+   :alt: Example PSFs for ACS/WFC1, ACS/WFC2 and ACS/SBC.
+
+   Example polychromatic PSFs with detector effects for the two chips of the ACS Wide Field Channel (F606W) and for the
+   Solar Blind Channel (F140LP), at the default position on each detector. Log-scaled intensity.
+
+The ACS model works in the same way as WFC3, and shares its optical model, options and conventions (see the
+sections above); only the differences are described here. ::
+
+    >>> acs = stpsf.ACS()
+    >>> acs.filter = 'F606W'
+    >>> psf = acs.calc_psf(fov_pixels=61, oversample=4)
+
+The High Resolution Channel (HRC) has been inoperative since 2007 and is not modeled, although its Tiny Tim
+parameters are kept in the data files.
+
+Do not confuse the ACS Wide Field Channel (``WFC``) with WFC3. In STPSF, detector names identify the chips of ACS, and
+``WFC3`` is a separate instrument.
+
+Channels, detectors and filters
+-------------------------------
+
+The Wide Field Channel has two 2048 by 4096 pixel chips, ``WFC1`` (the upper chip) and ``WFC2`` (the lower chip), and
+the Solar Blind Channel has one 1024 by 1024 pixel detector, ``SBC``. As for WFC3, setting a filter switches to the
+channel that contains it (keeping the current chip when moving between WFC filters, and going to ``WFC1`` otherwise),
+and setting a detector sets the channel. The filters of each channel are in ``acs.wfc_filter_list`` and
+``acs.sbc_filter_list``. ::
+
+    >>> acs.filter = 'F814W'
+    >>> acs.detector = 'WFC2'
+    >>> acs.filter = 'F140LP'      # switches to the SBC
+    >>> acs.detector
+    'SBC'
+
+Field dependence and sampling
+-----------------------------
+
+Positions are 0-based (X, Y) pixel coordinates within the chip, as for WFC3, and a newly set detector is at the
+center of the chip. The model's default pixel scales are the mean scales of the SIAF apertures (about 0.049 arcsec
+for WFC1, 0.050 arcsec for WFC2 and 0.0319 arcsec for SBC); ``stpsf.ACS(use_tinytim_pixelscale=True)`` uses
+Tiny Tim's nominal 0.0495 and 0.030 arcsec instead.
+
+The field-dependent Zernike terms are polynomials in detector position. The Tiny Tim polynomials for ACS have an
+offset of 4 (in units of 40.96 pixels for WFC, 10.24 for SBC) added to the position, whose origin is not documented in
+Tiny Tim; the model reproduces it. For WFC1, the polynomials for astigmatism and coma use a position with 2048 pixels
+added to Y. The SBC has no field-dependent focus applied by Tiny Tim.
+
+Detector effects
+----------------
+
+* The geometric distortion of the SIAF is applied.
+* On the WFC channel, a 3 by 3 pixel charge diffusion kernel is applied, interpolated in wavelength between Tiny Tim's
+  kernels at 0.435, 0.55 and 0.814 micron, and dependent on the position as in Tiny Tim. It is switched off with
+  ``acs.options['add_charge_diffusion'] = False``.
+* The SBC has no kernel.
+
+.. note::
+
+   Tiny Tim's ``tiny3`` has a coding error in its ACS distortion step: one term of the polynomial for Y is written
+   with the wrong powers. The effect is a shift of the entire PSF along Y of up to about 0.4 pixel at the far corners
+   of WFC1 (0.16 pixel at the lower left of WFC2), and none at the center of the detector. As for the other Tiny Tim quirks,
+   the model reproduces it by default, and it can be turned off with ``acs.tinytim_distortion_shift = False``. The
+   shift applied is recorded in the ``TT_YSHFT`` keyword (in arcsec) of the output. See :doc:`hst_validation_vs_tinytim`.

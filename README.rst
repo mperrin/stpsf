@@ -36,7 +36,8 @@ STPSF also supports simulating PSFs for the upcoming Nancy Grace Roman Space Tel
 including its Wide Field Instrument and a preliminary version of the Coronagraph Instrument.
 
 STPSF also supports simulating PSFs for the Hubble Space Telescope's Wide Field Camera 3 (WFC3), in both
-its IR and UVIS channels, reproducing the optical model of the "Tiny Tim" PSF simulator.
+its IR and UVIS channels, and the Advanced Camera for Surveys (ACS), in its Wide Field and Solar Blind
+channels, reproducing the optical model of the "Tiny Tim" PSF simulator.
 
 .. note::
 
