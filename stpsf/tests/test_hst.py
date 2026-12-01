@@ -271,9 +271,9 @@ def test_wfc3_uvis_charge_diffusion():
     wfc3.filter = 'F606W'
     mono = dict(fov_pixels=21, oversample=4)
     psf_400 = wfc3.calc_psf(monochromatic=0.4e-6, **mono)
-    kernel_400 = wfc3._uvis_diffusion_kernel(psf_400[0].header)
+    kernel_400 = wfc3._diffusion_kernel(psf_400[0].header)
     psf_800 = wfc3.calc_psf(monochromatic=0.8e-6, **mono)
-    kernel_800 = wfc3._uvis_diffusion_kernel(psf_800[0].header)
+    kernel_800 = wfc3._diffusion_kernel(psf_800[0].header)
     assert np.isclose(kernel_400.sum(), 1) and np.isclose(kernel_800.sum(), 1)
     assert kernel_400[2, 2] < kernel_800[2, 2]  # less diffusion at long wavelengths
     wfc3.options['add_charge_diffusion'] = False
@@ -285,3 +285,29 @@ def test_wfc3_uvis_charge_diffusion():
     assert psf_400['DET_DIST'].data.max() < no_diffusion['DET_DIST'].data.max()
     # some flux leaves the small field
     assert np.isclose(psf_400['DET_DIST'].data.sum(), no_diffusion['DET_DIST'].data.sum(), rtol=2e-2)
+
+
+def test_acs_charge_diffusion_and_distortion_shift():
+    """ACS/WFC has a normalized charge diffusion kernel and SBC has none; TinyTim's y-shift typo is negligible near
+    the reference pixel and displaces the PSF away from it, unless turned off"""
+    try:
+        acs = stpsf.ACS()
+    except IOError:
+        pytest.skip('HST data not available')
+    acs.detector = 'WFC2'
+    acs.filter = 'F606W'
+    mono = dict(monochromatic=0.5e-6, fov_pixels=21, oversample=4)
+    psf = acs.calc_psf(**mono)
+    assert np.isclose(acs._diffusion_kernel(psf[0].header).sum(), 1)
+    assert psf['DET_DIST'].header['DETKERN'] == 'ACS-WFC'
+    assert abs(psf['DET_DIST'].header['TT_YSHFT']) < 5e-4  # near the reference pixel
+
+    acs.detector_position = (100, 100)
+    shifted = acs.calc_psf(**mono)
+    assert 5e-3 < shifted['DET_DIST'].header['TT_YSHFT'] < 1.5e-2  # about 0.16 pixel
+    acs.tinytim_distortion_shift = False
+    assert 'TT_YSHFT' not in acs.calc_psf(**mono)['DET_DIST'].header
+
+    acs.detector = 'SBC'
+    acs.filter = 'F140LP'
+    assert 'DETKERN' not in acs.calc_psf(monochromatic=0.15e-6, fov_pixels=21, oversample=4)['DET_DIST'].header

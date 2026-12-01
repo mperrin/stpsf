@@ -123,6 +123,13 @@ use the 0.6 and 0.8 micron kernel pair, so shorter ones are extrapolated. As for
 to the oversampled image after upsampling it. UVIS PSFs match ``tiny2`` to under 0.15% of the peak (rms
 < 2e-5 of the peak) for monochromatic and F275W/F438W/F606W/F814W G8V cases on both detectors, and ``tiny3`` to
 2-3% of the peak (rms < 5e-4), the difference being in the undersampled core from the distortion resampling.
+
+ACS/WFC uses the same kernel machinery (kernels at 0.4, 0.6, 0.8 micron; field-dependent sigma polynomials at three
+wavelengths, with TinyTim's ``+4`` argument offset and, for WFC1, +2048 on y); ACS/SBC (a MAMA) has no kernel. ACS
+PSFs match ``tiny2`` to 0.13% (WFC) and 0.27% (SBC) of the peak, and ``tiny3`` to 3% (WFC) and 1% (SBC). One TinyTim
+quirk matters here: a typo in ``distort.c`` displaces the distorted ACS PSF along y by up to 0.4 pixel at the chip
+corners (see ``tinytim_distortion_shift``), which is reproduced by default; without it the corner PSFs differ from
+``tiny3`` by up to 30% of the peak.
 See ``stpsf/tests/test_hst.py`` for the tests that run in CI, ``dev_utils/run_hst_regression_tests.py`` for the
 regression tests against TinyTim output (which need a TinyTim installation), and the TinyTim notes
 (``notes/03_wfc3_ir_porting_guide.md``) for the full validation plan.
@@ -495,6 +502,8 @@ def _load_tinytim_model(path):
                 entry['kfield_waves_um'] = np.array(
                     [hdul[f'{det}_KFIELD'].header[f'WAVE{i + 1}'] for i in range(hdul[f'{det}_KFIELD'].data.shape[0])]
                 )
+            if f'{det}_IDC' in hdul:  # TinyTim's distortion polynomials, only used for a TinyTim quirk
+                entry['idc'] = np.array(hdul[f'{det}_IDC'].data)
             entry.update({key.lower(): hdr[key] for key in hdr if key not in ('XTENSION', 'BITPIX', 'PCOUNT', 'GCOUNT')
                           and not key.startswith(('NAXIS', 'COMMENT', 'EXTNAME'))})
             model[det] = entry
@@ -529,6 +538,11 @@ class HSTInstrument(stpsf_core.SpaceTelescopeInstrument):
         Default False, which uses STPSF's usual ``nlambda`` equal-width bins and synphot weights. If True, a
         polychromatic calculation uses TinyTim's wavelengths (the points tabulated in the filter file) and TinyTim's
         weights, for reproducing TinyTim; see ``_tinytim_weights``.
+    tinytim_distortion_shift : bool
+        Default True. Reproduces a TinyTim quirk affecting ACS: a typo in ``distort.c`` (the 11th ``yc`` distortion
+        term is evaluated as x^3 y instead of x^2 y^2) displaces the whole distorted PSF along y by an amount that
+        grows with distance from the reference pixel (0 at the chip centre, up to about 0.4 pixel at the corners). It
+        is applied to the ``*DIST`` extensions. Set False for a PSF centered at the nominal position.
     """
 
     telescope = 'HST'
@@ -536,6 +550,8 @@ class HSTInstrument(stpsf_core.SpaceTelescopeInstrument):
     _default_detector = None  # used to choose the initial pixel scale
     _DETECTOR_APERTURES = {}  # detector name -> SIAF aperture name
     _DETECTOR_CHANNELS = {}  # detector name -> channel name
+    _DIFFUSION_CHANNELS = ()  # channels with a CCD charge diffusion kernel
+    _DIFFUSION_LABEL = ''  # value of the DETKERN keyword when the diffusion kernel is applied
     _DEFAULT_DETECTOR_FOR_CHANNEL = {}  # channel name -> detector selected when switching to that channel
     _NOMINAL_PIXELSCALES = {}  # detector name -> TinyTim nominal pixel scale in arcsec
     _detector_sizes = {}  # detector name -> NPIXELS as (ny, nx), or an int for square detectors
@@ -560,6 +576,7 @@ class HSTInstrument(stpsf_core.SpaceTelescopeInstrument):
         self.include_si_wfe = True  # include the instrument's field-dependent aberrations, as for JWST
         self.tinytim_skip_zero_terms = True  # reproduce TinyTim, which drops field terms whose static value is 0
         self.tinytim_wavelengths = False  # use TinyTim's wavelengths and weights rather than nlambda bins
+        self.tinytim_distortion_shift = True  # reproduce TinyTim's y-shift from a typo in its distortion code
 
         self._detectors = dict(self._DETECTOR_APERTURES)
         self._detector = self._default_detector
@@ -736,6 +753,7 @@ class HSTInstrument(stpsf_core.SpaceTelescopeInstrument):
                 hdu_new = fits.ImageHDU(result[ext].data.copy(), result[ext].header.copy())
                 hdu_new.header['EXTNAME'] = result[ext].header['EXTNAME'][0:4] + 'DIST'
                 hdu_new.data = self._apply_siaf_distortion(hdu_new)
+                hdu_new.data = self._apply_tinytim_distortion_shift(hdu_new)
                 hdu_new.header.add_history('Applied SIAF geometric distortion')
                 result.append(hdu_new)
 
@@ -745,15 +763,16 @@ class HSTInstrument(stpsf_core.SpaceTelescopeInstrument):
             for extname in ('DET_DIST', 'OVERDIST'):
                 if extname in result:
                     self._apply_ir_ipc(result[extname])
-        if options.get('add_charge_diffusion', True) and add_distortion and self.channel == 'UVIS':
-            kernel = self._uvis_diffusion_kernel(result[0].header)
+        if options.get('add_charge_diffusion', True) and add_distortion and self.channel in self._DIFFUSION_CHANNELS:
+            kernel = self._diffusion_kernel(result[0].header)
             for extname in ('DET_DIST', 'OVERDIST'):
                 if extname in result:
-                    self._apply_kernel(result[extname], kernel, 'WFC3-UVIS', 'charge diffusion')
+                    self._apply_kernel(result[extname], kernel, self._DIFFUSION_LABEL, 'charge diffusion')
 
-    def _uvis_diffusion_kernel(self, header):
-        """Combined 3x3 UVIS charge diffusion kernel, as TinyTim's ``tiny3`` builds it (``Compute_wfc3_kernel``,
-        ``Compute_kernel_xy``): the tabulated kernels interpolated linearly in wavelength and weighted by the
+    def _diffusion_kernel(self, header):
+        """Combined 3x3 CCD charge diffusion kernel, as TinyTim's ``tiny3`` builds it (``Compute_wfc3_kernel`` or
+        ``Compute_acs_kernel``, and ``Compute_kernel_xy``): the tabulated kernels interpolated linearly in wavelength
+        and weighted by the
         spectral weights (the ``WAVE#``, ``WGHT#`` keywords of the PSF header), convolved with the field-dependent
         Gaussian kernel evaluated at the *first* wavelength.
         """
@@ -774,13 +793,17 @@ class HSTInstrument(stpsf_core.SpaceTelescopeInstrument):
             kernel = kernels[iw] + frac * (kernels[iw + 1] - kernels[iw])
             weighted += weight * kernel / kernel.sum()
 
-        # field-dependent Gaussian; polynomial coefficients are tabulated at two wavelengths
+        # field-dependent Gaussian; polynomial coefficients are tabulated at 2 (WFC3) or 3 (ACS) wavelengths
         x = self.detector_position[0] / model['scale_d'] + 4
         y = (self.detector_position[1] + model['y_offset']) / model['scale_d'] + 4
         sigmas = [np.polynomial.polynomial.polyval2d(x, y, c) for c in model['kfield_coeffs']]
         wave0, kfield_waves = waves_um[0], model['kfield_waves_um']
-        if wave0 < kfield_waves[0]:
-            sigma = sigmas[0] + (sigmas[1] - sigmas[0]) / (kfield_waves[1] - kfield_waves[0]) * (wave0 - kfield_waves[0])
+        nref = len(kfield_waves)
+        iw = next((i for i in range(nref - 1) if wave0 < kfield_waves[i]), None)
+        if iw is not None:
+            sigma = sigmas[iw] + (sigmas[iw + 1] - sigmas[iw]) / (kfield_waves[iw + 1] - kfield_waves[iw]) * (
+                wave0 - kfield_waves[iw]
+            )
         else:
             sigma = sigmas[-1]
         if sigma > 0:
@@ -812,6 +835,24 @@ class HSTInstrument(stpsf_core.SpaceTelescopeInstrument):
         hdu_tmp.header['DET_Y'] += 1
         return distortion.distort_image(fits.HDUList([fits.PrimaryHDU(), hdu_tmp]), ext=1,
                                         aper=self.siaf[self._aperturename])
+
+    def _apply_tinytim_distortion_shift(self, hdu):
+        """Reproduce the y-displacement TinyTim's ``Distort_thread`` introduces through a typo.
+
+        For ``yc`` the 11th polynomial term is coded as ``x*x*x*y`` rather than ``x*x*y*y`` (as in ``yc0``, the
+        value at the PSF position), so the PSF is displaced by ``c11 (x^3 y - x^2 y^2)`` arcsec, with (x, y) the pixel
+        offset from the reference pixel. The data array is returned unchanged for detectors without that polynomial.
+        """
+        model = self._tinytim_model[self.detector]
+        if not self.tinytim_distortion_shift or 'idc' not in model:
+            return hdu.data
+        x, y = self.detector_position[0] - model['ref_x'], self.detector_position[1] - model['ref_y']
+        shift_arcsec = -model['idc'][1][11] * (x**3 * y - x**2 * y**2)
+        if shift_arcsec == 0:
+            return hdu.data
+        shift_pix = shift_arcsec / hdu.header['PIXELSCL']
+        hdu.header['TT_YSHFT'] = (shift_arcsec, '[arcsec] TinyTim distortion-typo shift applied along y')
+        return ndimage.shift(hdu.data, (shift_pix, 0), order=3)
 
     def _apply_ir_ipc(self, hdu):
         """Convolve an extension with TinyTim's WFC3/IR interpixel capacitance kernel, in place"""
@@ -947,6 +988,8 @@ class WFC3(HSTInstrument):
     _default_detector = 'IR'
     _DETECTOR_APERTURES = {'IR': 'IIRFIX', 'UVIS1': 'IUVIS1FIX', 'UVIS2': 'IUVIS2FIX'}
     _DETECTOR_CHANNELS = {'IR': 'IR', 'UVIS1': 'UVIS', 'UVIS2': 'UVIS'}
+    _DIFFUSION_CHANNELS = ('UVIS',)
+    _DIFFUSION_LABEL = 'WFC3-UVIS'
     _DEFAULT_DETECTOR_FOR_CHANNEL = {'IR': 'IR', 'UVIS': 'UVIS1'}
     _NOMINAL_PIXELSCALES = {'IR': 0.13, 'UVIS1': 0.04, 'UVIS2': 0.04}
     _model_filename = 'WFC3_tinytim_model.fits'
@@ -997,6 +1040,8 @@ class ACS(HSTInstrument):
     _default_detector = 'WFC1'
     _DETECTOR_APERTURES = {'WFC1': 'JWFC1FIX', 'WFC2': 'JWFC2FIX', 'SBC': 'JSBCFIX'}
     _DETECTOR_CHANNELS = {'WFC1': 'WFC', 'WFC2': 'WFC', 'SBC': 'SBC'}
+    _DIFFUSION_CHANNELS = ('WFC',)
+    _DIFFUSION_LABEL = 'ACS-WFC'
     _DEFAULT_DETECTOR_FOR_CHANNEL = {'WFC': 'WFC1', 'SBC': 'SBC'}
     _NOMINAL_PIXELSCALES = {'WFC1': 0.0495, 'WFC2': 0.0495, 'SBC': 0.030}
     _model_filename = 'ACS_tinytim_model.fits'

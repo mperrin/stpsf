@@ -287,7 +287,7 @@ def parse_acs_detector(tinytim, det):
     p['ref_v2v3'] = t.take(2)
     p['ref_xy'] = t.take(2)
     p['center_v2v3'] = t.take(2)
-    t.take(4 * 14)  # TinyTim's own distortion polynomials: not used (pysiaf is used instead)
+    p['distortion'] = t.take(4 * 14).reshape(4, 14)  # xy_to_xc, xy_to_yc, xcyc_to_x, xcyc_to_y
     if channel != 'SBC':
         kern_waves, kernels = [], []
         for _ in range(3):
@@ -357,6 +357,12 @@ def write_acs_model(tinytim, outdir):
             hh['LY_SHIFT'] = (ly['shift'], 'Lyot stop shift / R (applied at +/-)')
             hh['LY_ANGLE'] = (ly['angle_deg'], 'Lyot stop shift direction [deg]')
         hdus.append(h)
+
+        hd = fits.ImageHDU(p['distortion'], name=f'{det}_IDC')
+        hd.header['COMMENT'] = 'TinyTim distortion polynomials (14 terms each, order y, x, y^2, xy, x^2, ...)'
+        hd.header['COMMENT'] = 'Rows: xy_to_xc, xy_to_yc, xcyc_to_x, xcyc_to_y; x, y = pixels from REF_X, REF_Y'
+        hd.header['COMMENT'] = 'xc, yc in arcsec. Used only to reproduce a TinyTim quirk, not for distortion (SIAF is)'
+        hdus.append(hd)
 
         hdus.append(fits.ImageHDU(p['ota_pads'], name=f'{det}_PADS'))
         hdus[-1].header['COMMENT'] = 'Rows: pad (V3, V2, radius/R)'

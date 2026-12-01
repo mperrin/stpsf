@@ -404,3 +404,44 @@ def test_acs_weights_vs_tinytim(root, det, filt, x, y):
     wavelengths, weights = acs._get_weights(source=g8v)
     assert np.allclose(wavelengths * 1e6, expected[:, 0], atol=1e-5)
     assert np.allclose(weights, expected[:, 1], atol=2e-6)
+
+
+_ACS_TINY3_CASES = [
+    ('acs_wfc2_f606w_ctr', 'WFC2', 'F606W', 2048, 1024), ('acs_wfc2_f814w_ctr', 'WFC2', 'F814W', 2048, 1024),
+    ('acs_wfc2_f435w_ll', 'WFC2', 'F435W', 100, 100), ('acs_wfc1_f475w_ctr', 'WFC1', 'F475W', 2048, 1024),
+    ('acs_wfc1_f606w_ur', 'WFC1', 'F606W', 4000, 1950), ('acs_wfc1_f814w_ur', 'WFC1', 'F814W', 4000, 1950),
+    ('acs_sbc_f122m_ctr', 'SBC', 'F122M', 512, 512), ('acs_sbc_f140lp_ll', 'SBC', 'F140LP', 50, 50),
+    ('acs_sbc_f165lp_ur', 'SBC', 'F165LP', 960, 960),
+]
+
+
+def _acs_tiny3_psf(root, det, filt, x, y, **attrs):
+    """STPSF's distorted G8V PSF and TinyTim's tiny3 image of the same case"""
+    ref_dir, g8v = _tinytim_inputs()
+    t3 = fits.getdata(os.path.join(ref_dir, root + '00.fits')).astype(float)
+    n = t3.shape[0]
+    acs = _acs(det, x, y, filt)
+    acs.tinytim_wavelengths = True
+    for key, value in attrs.items():
+        setattr(acs, key, value)
+    # An odd field of view centers the PSF on a pixel, as in TinyTim (whose even-sized images are centered on n/2)
+    psf = acs.calc_psf(source=g8v, fov_pixels=n + (n % 2 == 0), oversample=8)['DET_DIST'].data[:n, :n]
+    return psf, t3
+
+
+@pytest.mark.parametrize(('root', 'det', 'filt', 'x', 'y'), _ACS_TINY3_CASES)
+def test_acs_tiny3_vs_tinytim(root, det, filt, x, y, plot=False):
+    """Distorted ACS PSFs (SIAF distortion, CCD charge diffusion for WFC, and TinyTim's distortion y-shift typo)
+    match tiny3 to 3.1% of the peak at most for WFC (rms < 5.5e-4) and 1.1% for SBC (rms < 1e-4); the differences
+    are in the undersampled core, from the different distortion models."""
+    psf, t3 = _acs_tiny3_psf(root, det, filt, x, y)
+    if plot:
+        _plot_vs_tinytim(t3, psf, f'ACS/{det} {filt} G8V, {x, y}: tiny3')
+    _assert_psfs_match(psf, t3, 2.4e-2 if det == 'SBC' else 6.5e-2, 2e-4 if det == 'SBC' else 1.1e-3)
+
+
+def test_acs_tiny3_distortion_shift_quirk():
+    """Without the reproduced TinyTim y-shift the WFC1 corner PSF is displaced by 0.36 pixel from tiny3's"""
+    psf, t3 = _acs_tiny3_psf('acs_wfc1_f606w_ur', 'WFC1', 'F606W', 4000, 1950, tinytim_distortion_shift=False)
+    assert abs(_centroid(t3)[1] - _centroid(psf)[1]) > 0.3
+    _assert_psfs_match(psf, t3, 0.35, 7e-3)
