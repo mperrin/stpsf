@@ -8,7 +8,7 @@ Introduction
 * For JWST, computes PSF images with requested properties for any of JWST's instruments. Supports imaging, coronagraphy, and most spectrographic modes with all of JWST's instruments. IFUs are yet to come.
 * For Roman, computes PSFs with the Wide Field Imager, based on recent GSFC optical models, including field- and wavelength-dependent aberrations.
   A preliminary version of the Coronagraph Instrument is also available.
-* For Hubble, computes PSFs for the WFC3 IR and UVIS channels, reproducing the optical model of the "Tiny Tim" PSF simulator
+* For Hubble, computes PSFs for the WFC3 IR and UVIS channels and the ACS Wide Field and Solar Blind Channels, reproducing the optical model of the "Tiny Tim" PSF simulator
   (see :doc:`hst`).
 * Provides a suite of tools for quantifying PSF properties such as FWHM, Strehl ratio, etc.
 

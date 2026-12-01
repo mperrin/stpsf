@@ -166,6 +166,54 @@ def test_wfc3_pixelscale_options():
     assert wfc3.pixelscale == 0.05  # a customized value is kept
 
 
+def _acs(**kwargs):
+    try:
+        return stpsf.ACS(**kwargs)
+    except IOError:
+        pytest.skip('HST/ACS data not available')
+
+
+def test_acs_channel_detector_position_and_pixelscale():
+    """ACS switches WFC/SBC channels with the filter (keeping the WFC chip); HRC filters are not offered; the
+    pixel scale follows the detector; positions are 0-based; the TinyTim camera rotation follows the detector"""
+    acs = _acs()
+    assert (acs.detector, acs.channel, acs.aperturename, acs._rotation) == ('WFC1', 'WFC', 'JWFC1FIX', -90.0)
+    assert 'F606W' in acs.wfc_filter_list and 'F122M' in acs.sbc_filter_list
+    assert not set(acs.wfc_filter_list) & set(acs.sbc_filter_list)
+    assert len(acs.filter_list) == len(set(acs.filter_list))  # HRC filters, which repeat WFC names, are excluded
+    assert np.isclose(acs.pixelscale, 0.049, atol=1e-3)
+    acs.detector = 'wfc2'
+    acs.filter = 'F814W'
+    assert (acs.detector, acs.aperturename) == ('WFC2', 'JWFC2FIX')
+    acs.detector_position = (4095, 2047)
+    with pytest.raises(ValueError):
+        acs.detector_position = (0, 2048)
+    acs.filter = 'F140LP'
+    assert (acs.detector, acs.channel, acs.aperturename, acs._rotation) == ('SBC', 'SBC', 'JSBCFIX', 90.0)
+    assert np.isclose(acs.pixelscale, 0.032, atol=1e-3)
+    assert acs.detector_position == (511, 511)
+    with pytest.raises(ValueError):
+        acs.detector = 'HRC'
+    with pytest.raises(RuntimeError):
+        acs.channel = 'WFC'
+    acs = _acs(use_tinytim_pixelscale=True)
+    assert acs.pixelscale == 0.0495
+    acs.filter = 'F140LP'
+    assert acs.pixelscale == 0.030
+
+
+def test_acs_field_zernikes():
+    """Field-dependent Z4-Z8 at the center of each WFC chip match what TinyTim's tiny1 reported (4 decimals),
+    which tests the ``+4`` polynomial offset and WFC1's y offset (applied to Z5-Z8 only)"""
+    acs = _acs()
+    expected = {'WFC1': (0.0307, 0.0139, 0.0320, 0.0123, 0.0054), 'WFC2': (0.0372, 0.0267, -0.0004, -0.0089, -0.0065)}
+    for det, values in expected.items():
+        acs.detector = det
+        acs.detector_position = (2048, 1024)
+        zernikes = acs._get_field_zernikes()
+        assert np.allclose([zernikes[j] for j in range(4, 9)], values, atol=1e-4), det
+
+
 def test_wfc3_tinytim_wavelengths():
     """With tinytim_wavelengths, F160W uses TinyTim's 13 wavelengths (as checked against tiny2 in
     dev_utils/run_hst_regression_tests.py). The weighting formula is tested in test_tinytim_weights."""
@@ -223,9 +271,9 @@ def test_wfc3_uvis_charge_diffusion():
     wfc3.filter = 'F606W'
     mono = dict(fov_pixels=21, oversample=4)
     psf_400 = wfc3.calc_psf(monochromatic=0.4e-6, **mono)
-    kernel_400 = wfc3._uvis_diffusion_kernel(psf_400[0].header)
+    kernel_400 = wfc3._diffusion_kernel(psf_400[0].header)
     psf_800 = wfc3.calc_psf(monochromatic=0.8e-6, **mono)
-    kernel_800 = wfc3._uvis_diffusion_kernel(psf_800[0].header)
+    kernel_800 = wfc3._diffusion_kernel(psf_800[0].header)
     assert np.isclose(kernel_400.sum(), 1) and np.isclose(kernel_800.sum(), 1)
     assert kernel_400[2, 2] < kernel_800[2, 2]  # less diffusion at long wavelengths
     wfc3.options['add_charge_diffusion'] = False
@@ -237,3 +285,29 @@ def test_wfc3_uvis_charge_diffusion():
     assert psf_400['DET_DIST'].data.max() < no_diffusion['DET_DIST'].data.max()
     # some flux leaves the small field
     assert np.isclose(psf_400['DET_DIST'].data.sum(), no_diffusion['DET_DIST'].data.sum(), rtol=2e-2)
+
+
+def test_acs_charge_diffusion_and_distortion_shift():
+    """ACS/WFC has a normalized charge diffusion kernel and SBC has none; TinyTim's y-shift typo is negligible near
+    the reference pixel and displaces the PSF away from it, unless turned off"""
+    try:
+        acs = stpsf.ACS()
+    except IOError:
+        pytest.skip('HST data not available')
+    acs.detector = 'WFC2'
+    acs.filter = 'F606W'
+    mono = dict(monochromatic=0.5e-6, fov_pixels=21, oversample=4)
+    psf = acs.calc_psf(**mono)
+    assert np.isclose(acs._diffusion_kernel(psf[0].header).sum(), 1)
+    assert psf['DET_DIST'].header['DETKERN'] == 'ACS-WFC'
+    assert abs(psf['DET_DIST'].header['TT_YSHFT']) < 5e-4  # near the reference pixel
+
+    acs.detector_position = (100, 100)
+    shifted = acs.calc_psf(**mono)
+    assert 5e-3 < shifted['DET_DIST'].header['TT_YSHFT'] < 1.5e-2  # about 0.16 pixel
+    acs.tinytim_distortion_shift = False
+    assert 'TT_YSHFT' not in acs.calc_psf(**mono)['DET_DIST'].header
+
+    acs.detector = 'SBC'
+    acs.filter = 'F140LP'
+    assert 'DETKERN' not in acs.calc_psf(monochromatic=0.15e-6, fov_pixels=21, oversample=4)['DET_DIST'].header

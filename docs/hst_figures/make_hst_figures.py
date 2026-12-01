@@ -53,6 +53,22 @@ def make_example_figures():
     fig.savefig(os.path.join(OUTDIR, 'hst_wfc3_extensions.png'), dpi=110, bbox_inches='tight')
     plt.close(fig)
 
+    # ACS: WFC (both chips) and SBC
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.6))
+    acs = stpsf.ACS()
+    acs.filter = 'F606W'
+    psf = acs.calc_psf(fov_pixels=101, oversample=4)
+    stpsf.display_psf(psf, ext='DET_DIST', ax=axes[0], title='ACS/WFC1 F606W', imagecrop=2.0)
+    acs.detector = 'WFC2'
+    psf = acs.calc_psf(fov_pixels=101, oversample=4)
+    stpsf.display_psf(psf, ext='DET_DIST', ax=axes[1], title='ACS/WFC2 F606W', imagecrop=2.0)
+    acs.filter = 'F140LP'
+    psf = acs.calc_psf(fov_pixels=101, oversample=4)
+    stpsf.display_psf(psf, ext='DET_DIST', ax=axes[2], title='ACS/SBC F140LP', imagecrop=2.0)
+    fig.tight_layout()
+    fig.savefig(os.path.join(OUTDIR, 'hst_acs_example_psfs.png'), dpi=110, bbox_inches='tight')
+    plt.close(fig)
+
 
 def make_validation_figures():
     """Comparisons with Tiny Tim, saved from the plots made by the regression tests"""
@@ -73,6 +89,14 @@ def make_validation_figures():
     # this test plots the undistorted (tiny2) and then the distorted (tiny3) comparison
     names[:] = ['validation_uvis_f606w_tiny2', 'validation_uvis_f606w_tiny3']
     regression.test_wfc3_uvis_polychromatic_vs_tinytim('F606W', 'UVIS1', 4000, 1950, 'ur', plot=True)
+
+    # ACS: WFC1 F606W near the upper-right corner, and SBC F122M
+    names[:] = ['validation_acs_wfc1_f606w_tiny2']
+    regression.test_acs_tiny2_vs_tinytim('acs_wfc1_f606w_ur', 'WFC1', 'F606W', None, 4000, 1950, plot=True)
+    names[:] = ['validation_acs_wfc1_f606w_tiny3']
+    regression.test_acs_tiny3_vs_tinytim('acs_wfc1_f606w_ur', 'WFC1', 'F606W', 4000, 1950, plot=True)
+    names[:] = ['validation_acs_sbc_f122m_tiny3']
+    regression.test_acs_tiny3_vs_tinytim('acs_sbc_f122m_ctr', 'SBC', 'F122M', 512, 512, plot=True)
 
 
 if __name__ == '__main__':

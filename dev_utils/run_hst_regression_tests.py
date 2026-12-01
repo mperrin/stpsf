@@ -127,6 +127,18 @@ def _wfc3(det, x, y, filt):
     return wfc3
 
 
+def _acs(det, x, y, filt):
+    """An ACS set up for the given detector ('WFC1', 'WFC2' or 'SBC'), position and filter"""
+    try:
+        acs = stpsf.ACS()
+    except IOError:
+        pytest.skip('HST data not available')
+    acs.detector = det
+    acs.filter = filt
+    acs.detector_position = (x, y)
+    return acs
+
+
 _UVIS_CASES = [
     ('UVIS2', 2048, 1024, 'ctr'), ('UVIS2', 100, 100, 'll'), ('UVIS1', 2048, 1024, 'ctr'), ('UVIS1', 4000, 1950, 'ur')
 ]
@@ -156,7 +168,7 @@ def test_wfc3_field_zernikes_vs_tinytim_manifest():
     (4 decimals); Z4 is applied only with ``tinytim_skip_zero_terms = False``, see ``_get_field_zernikes``"""
     ref_dir, _ = _tinytim_inputs()
     with open(os.path.join(ref_dir, 'MANIFEST.csv')) as f:
-        rows = list(csv.DictReader(f))
+        rows = [row for row in csv.DictReader(f) if row['camera'] in ('ir', 'uvis1', 'uvis2')]
     try:
         wfc3 = stpsf.WFC3()
     except IOError:
@@ -175,17 +187,44 @@ def test_wfc3_field_zernikes_vs_tinytim_manifest():
         assert np.allclose([zernikes[j] for j in range(4, 9)], expected, atol=1e-4), row['root']
 
 
+def test_acs_field_zernikes_vs_tinytim_manifest():
+    """The field-dependent Z4-Z8 (waves) at every ACS position in the TinyTim reference set match those tiny1 reported
+    (4 decimals); as for WFC3, Z4 is applied only with ``tinytim_skip_zero_terms = False`` when the static Z4 is 0
+    (SBC): the pupil/OPD test shows tiny2 does not apply SBC's field focus even though tiny1 reports it."""
+    ref_dir, _ = _tinytim_inputs()
+    with open(os.path.join(ref_dir, 'MANIFEST.csv')) as f:
+        rows = [row for row in csv.DictReader(f) if row['root'].startswith('acs_')]
+    try:
+        acs = stpsf.ACS()
+    except IOError:
+        pytest.skip('HST data not available')
+    assert rows
+    for row in rows:
+        acs.detector = row['camera'].replace('acs_', '').upper()
+        acs.detector_position = (int(row['x']), int(row['y']))
+        expected = [float(row[key]) for key in ('Z4_focus', 'Z5_xastig', 'Z6_yastig', 'Z7_xcoma', 'Z8_ycoma')]
+        acs.tinytim_skip_zero_terms = False
+        zernikes = acs._get_field_zernikes()
+        assert np.allclose([zernikes[j] for j in range(4, 9)], expected, atol=1e-4), row['root']
+        acs.tinytim_skip_zero_terms = True
+        assert (acs._get_field_zernikes().get(4, 0) == 0) == (acs.detector == 'SBC'), row['root']
+
+
 @pytest.mark.parametrize(
     ('root', 'det', 'filt', 'x', 'y'),
     [('ir_mono1600_ctr', 'IR', 'F160W', 507, 507), ('ir_mono1600_ur', 'IR', 'F160W', 960, 960),
-     ('uvis2_mono600_ctr', 'UVIS2', 'F606W', 2048, 1024), ('uvis1_mono600_ur', 'UVIS1', 'F606W', 4000, 1950)],
+     ('uvis2_mono600_ctr', 'UVIS2', 'F606W', 2048, 1024), ('uvis1_mono600_ur', 'UVIS1', 'F606W', 4000, 1950),
+     ('acs_wfc2_mono600_ctr', 'WFC2', 'F606W', 2048, 1024), ('acs_wfc1_mono600_ur', 'WFC1', 'F606W', 4000, 1950),
+     ('acs_wfc2_mono600_ll', 'WFC2', 'F606W', 100, 100),
+     ('acs_sbc_mono150_ctr', 'SBC', 'F140LP', 512, 512), ('acs_sbc_mono150_ll', 'SBC', 'F140LP', 50, 50)],
 )
-def test_wfc3_pupil_and_opd_vs_tinytim(root, det, filt, x, y, tmp_path):
+def test_hst_pupil_and_opd_vs_tinytim(root, det, filt, x, y, tmp_path):
     """The pupil transmission and total wavefront (OPD) match the maps TinyTim's ``tiny2`` writes out, on its grid.
 
     The pupil agrees in open area to 0.1% and in mean absolute transmission to 0.2%, the differences being at the
     edges (TinyTim's pupil is drawn with 8x8 subsampling and then bilinearly rotated); the wavefronts, which also
-    check the orientation of the field terms and mirror maps, agree to 0.05 nm rms after removing piston.
+    check the orientation of the field terms and mirror maps, agree to 0.06 nm rms after removing piston (ACS WFC2
+    gives 0.055 nm, the others less).
     """
     ref_dir, _ = _tinytim_inputs()
     tiny2 = os.path.join(os.environ['TINYTIM'], 'tiny2')
@@ -202,7 +241,7 @@ def test_wfc3_pupil_and_opd_vs_tinytim(root, det, filt, x, y, tmp_path):
     tt_pupil = fits.getdata(tmp_path / 'tinytim_pupil.fits').astype(float)
     tt_opd = fits.getdata(tmp_path / 'tinytim_wave.fits').astype(float) * float(wavelength_um) * 1e3  # nm
 
-    wfc3 = _wfc3(det, x, y, filt)
+    wfc3 = (_acs if root.startswith('acs') else _wfc3)(det, x, y, filt)
     # TinyTim's pupil has radius dim/4 pixels with the optical axis at pixel dim/2
     dx = wfc3.pupil_radius.to_value(u.m) / (dim / 4)
     wave = poppy.Wavefront(diam=(dim + 1) * dx, npix=dim + 1)
@@ -218,7 +257,7 @@ def test_wfc3_pupil_and_opd_vs_tinytim(root, det, filt, x, y, tmp_path):
     assert np.abs(pupil - tt_pupil).max() < 0.3
     both = (pupil > 0.5) & (tt_pupil > 0.5)
     diff = (opd - opd[both].mean() - (tt_opd - tt_opd[both].mean()))[both]
-    assert np.sqrt(np.mean(diff**2)) < 0.05
+    assert np.sqrt(np.mean(diff**2)) < 0.06
     assert np.abs(diff).max() < 0.3
     assert np.isclose(np.std(opd[both]), np.std(tt_opd[both]), atol=0.05)
 
@@ -316,3 +355,93 @@ def test_wfc3_uvis_polychromatic_vs_tinytim(filt, det, x, y, label, plot=False):
     if plot:
         _plot_vs_tinytim(t3, psf, f'WFC3/{det} {filt} G8V, {label} {x, y}: tiny3 (SIAF distortion + charge diffusion)')
     _assert_psfs_match(psf, t3, 5e-2, 1e-3)
+
+
+# (root, detector, filter, mono wavelength in m or None, x, y); tolerances are about 2x the measured differences
+_ACS_TINY2_CASES = [
+    ('acs_wfc2_mono600_ctr', 'WFC2', 'F606W', 600e-9, 2048, 1024), ('acs_wfc1_mono600_ur', 'WFC1', 'F606W', 600e-9, 4000, 1950),
+    ('acs_wfc2_mono600_ll', 'WFC2', 'F606W', 600e-9, 100, 100),
+    ('acs_wfc2_f435w_ctr', 'WFC2', 'F435W', None, 2048, 1024), ('acs_wfc2_f814w_ctr', 'WFC2', 'F814W', None, 2048, 1024),
+    ('acs_wfc1_f606w_ur', 'WFC1', 'F606W', None, 4000, 1950), ('acs_wfc2_f475w_ll', 'WFC2', 'F475W', None, 100, 100),
+    ('acs_sbc_mono150_ctr', 'SBC', 'F140LP', 150e-9, 512, 512), ('acs_sbc_mono150_ur', 'SBC', 'F140LP', 150e-9, 960, 960),
+    ('acs_sbc_f122m_ctr', 'SBC', 'F122M', None, 512, 512), ('acs_sbc_f165lp_ll', 'SBC', 'F165LP', None, 50, 50),
+]
+
+
+@pytest.mark.parametrize(('root', 'det', 'filt', 'mono', 'x', 'y'), _ACS_TINY2_CASES)
+def test_acs_tiny2_vs_tinytim(root, det, filt, mono, x, y, plot=False):
+    """Monochromatic and G8V polychromatic (with TinyTim's wavelengths) ACS PSFs match TinyTim's undistorted tiny2
+    output; the maximum difference is 1.3e-3 (WFC) and 2.7e-3 (SBC) of the peak."""
+    ref_dir, g8v = _tinytim_inputs()
+    tt = fits.getdata(os.path.join(ref_dir, root + '00_psf.fits')).astype(float)
+    n = tt.shape[0]
+    acs = _acs(det, x, y, filt)
+    acs.pixelscale = float(_par_value(os.path.join(ref_dir, root + '.par'), 'Integrated PSF scaling'))
+    if mono:
+        psf = acs.calc_psf(monochromatic=mono, fov_pixels=n + 1, oversample=8)['DET_SAMP'].data[:n, :n]
+    else:
+        acs.tinytim_wavelengths = True
+        psf = acs.calc_psf(source=g8v, fov_pixels=n + 1, oversample=8)['DET_SAMP'].data[:n, :n]
+    if plot:
+        _plot_vs_tinytim(tt, psf, f'ACS/{det} {filt} {root}: tiny2')
+    _assert_psfs_match(psf, tt, 5.5e-3 if det == 'SBC' else 2.7e-3, 2.2e-5 if det == 'SBC' else 6.5e-5)
+
+
+@pytest.mark.parametrize(('root', 'det', 'filt', 'x', 'y'), [
+    ('acs_wfc2_f435w_ctr', 'WFC2', 'F435W', 2048, 1024), ('acs_wfc2_f814w_ctr', 'WFC2', 'F814W', 2048, 1024),
+    ('acs_sbc_f122m_ctr', 'SBC', 'F122M', 512, 512), ('acs_sbc_f165lp_ctr', 'SBC', 'F165LP', 512, 512),
+])
+def test_acs_weights_vs_tinytim(root, det, filt, x, y):
+    """The wavelengths and weights match those TinyTim wrote to its .par file (which has 6 digits), after applying
+    the "smart skip" of low-weight wavelengths that tiny2 does at run time (the .par lists all of them)"""
+    ref_dir, g8v = _tinytim_inputs()
+    with open(os.path.join(ref_dir, root + '.par')) as f:
+        expected = np.array([line.split()[:2] for line in f if '# Wavelength' in line], dtype=float)
+    expected = expected[expected[:, 1] >= 0.01 * expected[:, 1].max()]
+    expected[:, 1] /= expected[:, 1].sum()
+    acs = _acs(det, x, y, filt)
+    acs.tinytim_wavelengths = True
+    wavelengths, weights = acs._get_weights(source=g8v)
+    assert np.allclose(wavelengths * 1e6, expected[:, 0], atol=1e-5)
+    assert np.allclose(weights, expected[:, 1], atol=2e-6)
+
+
+_ACS_TINY3_CASES = [
+    ('acs_wfc2_f606w_ctr', 'WFC2', 'F606W', 2048, 1024), ('acs_wfc2_f814w_ctr', 'WFC2', 'F814W', 2048, 1024),
+    ('acs_wfc2_f435w_ll', 'WFC2', 'F435W', 100, 100), ('acs_wfc1_f475w_ctr', 'WFC1', 'F475W', 2048, 1024),
+    ('acs_wfc1_f606w_ur', 'WFC1', 'F606W', 4000, 1950), ('acs_wfc1_f814w_ur', 'WFC1', 'F814W', 4000, 1950),
+    ('acs_sbc_f122m_ctr', 'SBC', 'F122M', 512, 512), ('acs_sbc_f140lp_ll', 'SBC', 'F140LP', 50, 50),
+    ('acs_sbc_f165lp_ur', 'SBC', 'F165LP', 960, 960),
+]
+
+
+def _acs_tiny3_psf(root, det, filt, x, y, **attrs):
+    """STPSF's distorted G8V PSF and TinyTim's tiny3 image of the same case"""
+    ref_dir, g8v = _tinytim_inputs()
+    t3 = fits.getdata(os.path.join(ref_dir, root + '00.fits')).astype(float)
+    n = t3.shape[0]
+    acs = _acs(det, x, y, filt)
+    acs.tinytim_wavelengths = True
+    for key, value in attrs.items():
+        setattr(acs, key, value)
+    # An odd field of view centers the PSF on a pixel, as in TinyTim (whose even-sized images are centered on n/2)
+    psf = acs.calc_psf(source=g8v, fov_pixels=n + (n % 2 == 0), oversample=8)['DET_DIST'].data[:n, :n]
+    return psf, t3
+
+
+@pytest.mark.parametrize(('root', 'det', 'filt', 'x', 'y'), _ACS_TINY3_CASES)
+def test_acs_tiny3_vs_tinytim(root, det, filt, x, y, plot=False):
+    """Distorted ACS PSFs (SIAF distortion, CCD charge diffusion for WFC, and TinyTim's distortion y-shift typo)
+    match tiny3 to 3.1% of the peak at most for WFC (rms < 5.5e-4) and 1.1% for SBC (rms < 1e-4); the differences
+    are in the undersampled core, from the different distortion models."""
+    psf, t3 = _acs_tiny3_psf(root, det, filt, x, y)
+    if plot:
+        _plot_vs_tinytim(t3, psf, f'ACS/{det} {filt} G8V, {x, y}: tiny3')
+    _assert_psfs_match(psf, t3, 2.4e-2 if det == 'SBC' else 6.5e-2, 2e-4 if det == 'SBC' else 1.1e-3)
+
+
+def test_acs_tiny3_distortion_shift_quirk():
+    """Without the reproduced TinyTim y-shift the WFC1 corner PSF is displaced by 0.36 pixel from tiny3's"""
+    psf, t3 = _acs_tiny3_psf('acs_wfc1_f606w_ur', 'WFC1', 'F606W', 4000, 1950, tinytim_distortion_shift=False)
+    assert abs(_centroid(t3)[1] - _centroid(psf)[1]) > 0.3
+    _assert_psfs_match(psf, t3, 0.35, 7e-3)

@@ -8,6 +8,10 @@ Writes, under ``$STPSF_PATH`` (or ``--outdir``):
     WFC3/filters.tsv                     filter name and number of wavelengths for synphot binning
     WFC3/filters/<FILT>_throughput.fits  throughput curves from wfc3ir.fil / wfc3uvis.fil (nm -> Angstrom)
     WFC3/WFC3_tinytim_model.fits         per-detector model parameters from wfc3_{ir,uvis1,uvis2}.{pup,tab}
+    ACS/filters.tsv                      filter name, number of wavelengths, and channel (WFC, HRC, SBC)
+    ACS/filters/<CHANNEL>_<FILT>_throughput.fits  throughput curves from acswfc.fil / acshrc.fil / acssbc.fil
+    ACS/ACS_tinytim_model.fits           per-detector model parameters from acs{wfc1,wfc2,hrc,hrcoffspot,sbc}.pup
+                                         and the matching .tab files (HRC data are stored but not yet used by stpsf)
 
 Usage::
 
@@ -32,6 +36,17 @@ DETECTORS = {
     'UVIS1': ('wfc3_uvis1', 'UVIS', 40.96, 0.547 / 0.6328, 2048),
     'UVIS2': ('wfc3_uvis2', 'UVIS', 40.96, 0.547 / 0.6328, 0),
 }
+ACS_DETECTORS = {
+    # name: (pup basename, tab basename, channel, field-polynomial scale d [pix], y offset [pix] (applies to Z5-Z8 only))
+    # The polynomial values are microns; TinyTim divides by 0.547 to get waves at 547 nm.
+    'WFC1': ('acswfc1', 'acswfc1', 'WFC', 40.96, 2048),
+    'WFC2': ('acswfc2', 'acswfc2', 'WFC', 40.96, 0),
+    'SBC': ('acssbc', 'acssbc', 'SBC', 10.24, 0),
+    'HRC': ('acshrc', 'acshrc', 'HRC', 10.24, 0),
+    'HRC_OFFSPOT': ('acshrcoffspot', 'acshrc', 'HRC', 10.24, 0),
+}
+ACS_FIELD_OFFSET = 4.0  # TinyTim ACS polynomial argument is x = xdet/d + 4, y = (ydet + y_offset)/d + 4
+ACS_CONVERT = 0.547
 # Number of wavelengths for synphot binning, by filter type (name suffix)
 NLAMBDA_BY_TYPE = {'W': 21, 'X': 21, 'LP': 21, 'M': 9, 'N': 5, 'Q': 5}
 
@@ -99,17 +114,24 @@ def parse_fil(path):
 
 
 def nlambda_for(filtname):
+    if filtname == 'CLEAR':
+        return NLAMBDA_BY_TYPE['W']
     for suffix in ('LP', 'W', 'X', 'M', 'N'):
         if filtname.endswith(suffix):
             return NLAMBDA_BY_TYPE[suffix]
     return NLAMBDA_BY_TYPE['Q'] if filtname.startswith('FQ') else 9
 
 
-def write_filters(tinytim, outdir):
-    wdir = os.path.join(outdir, 'WFC3')
+def write_filters(tinytim, outdir, instrument='WFC3'):
+    wdir = os.path.join(outdir, instrument)
     os.makedirs(os.path.join(wdir, 'filters'), exist_ok=True)
+    sources = (
+        [('wfc3ir.fil', 'IR'), ('wfc3uvis.fil', 'UVIS')]
+        if instrument == 'WFC3'
+        else [('acswfc.fil', 'WFC'), ('acshrc.fil', 'HRC'), ('acssbc.fil', 'SBC')]
+    )
     rows = []
-    for fil, channel in [('wfc3ir.fil', 'IR'), ('wfc3uvis.fil', 'UVIS')]:
+    for fil, channel in sources:
         for name, (wl_nm, thru) in parse_fil(os.path.join(tinytim, fil)).items():
             tbl = fits.BinTableHDU.from_columns(
                 [
@@ -120,11 +142,13 @@ def write_filters(tinytim, outdir):
             h = tbl.header
             h['WAVEUNIT'] = ('angstrom', 'Wavelength unit')
             h['TELESCOP'] = 'HST'
-            h['INSTRUME'] = 'WFC3'
+            h['INSTRUME'] = instrument
             h['CHANNEL'] = channel
             h['FILTER'] = (name, 'Bandpass filter identifier')
             h['SOURCE'] = (fil, 'TinyTim filter table, peak-normalized')
-            tbl.writeto(os.path.join(wdir, 'filters', f'{name}_throughput.fits'), overwrite=True)
+            # ACS filter names repeat between channels, so the channel is part of the file name
+            fname = f'{name}_throughput.fits' if instrument == 'WFC3' else f'{channel}_{name}_throughput.fits'
+            tbl.writeto(os.path.join(wdir, 'filters', fname), overwrite=True)
             rows.append((name, nlambda_for(name), channel))
     with open(os.path.join(wdir, 'filters.tsv'), 'w') as f:
         f.write('filter\tnlambda\tchannel\n')
@@ -240,6 +264,127 @@ def write_model(tinytim, outdir):
     fits.HDUList(hdus).writeto(os.path.join(outdir, 'WFC3', 'WFC3_tinytim_model.fits'), overwrite=True)
 
 
+def parse_acs_detector(tinytim, det):
+    """Parse a TinyTim ACS detector's .pup and .tab (layout of ``Read_acs_data`` in rdpupil.c)."""
+    pupbase, tabbase, channel, d, yoff = ACS_DETECTORS[det]
+    t = TokenReader(os.path.join(tinytim, pupbase + '.pup'))
+    p = {'channel': channel, 'scale_d': d, 'y_offset': yoff}
+    p['ota_secondary_radius'] = t.take()
+    p['ota_spider_width'] = t.take()
+    p['ota_pads'] = t.take(9).reshape(3, 3)  # (V3, V2, radius)
+    p['wave_range_nm'] = t.take(2)
+    p['rotation_deg'] = t.take()
+    p['pixel_size_arcsec'] = t.take()
+    if det == 'HRC_OFFSPOT':
+        p['lyot'] = {
+            'outer_radius': t.take(),
+            'secondary_radius': t.take(),
+            'spider_width': t.take(),
+            'pad_radius': t.take(),
+        }
+        p['lyot']['shift'], p['lyot']['angle_deg'] = t.take(2)
+    p['field_aber'] = t.take(5 * 36).reshape(5, 6, 6)
+    p['ref_v2v3'] = t.take(2)
+    p['ref_xy'] = t.take(2)
+    p['center_v2v3'] = t.take(2)
+    p['distortion'] = t.take(4 * 14).reshape(4, 14)  # xy_to_xc, xy_to_yc, xcyc_to_x, xcyc_to_y
+    if channel != 'SBC':
+        kern_waves, kernels = [], []
+        for _ in range(3):
+            kern_waves.append(t.take())
+            kernels.append(t.take(9).reshape(3, 3))
+        p['kernel_waves_um'] = np.array(kern_waves)
+        p['kernels'] = np.array(kernels)
+        nf = int(t.take())
+        fw, fc = [], []
+        for _ in range(nf):
+            fw.append(t.take())
+            fc.append(t.take(36).reshape(6, 6))
+        p['kfield_waves_um'] = np.array(fw)
+        p['kfield_coeffs'] = np.array(fc)
+    if t.remaining() != 0:
+        raise ValueError(f'{pupbase}.pup: {t.remaining()} unparsed tokens')
+
+    tab = TokenReader(os.path.join(tinytim, tabbase + '.tab'))
+    p['zernike_ref_wave_nm'] = tab.take()
+    nz = int(tab.take())
+    p['static_zernikes'] = tab.take(nz)
+    return p
+
+
+def write_acs_model(tinytim, outdir):
+    hdus = [fits.PrimaryHDU()]
+    ph = hdus[0].header
+    ph['TELESCOP'] = 'HST'
+    ph['INSTRUME'] = 'ACS'
+    ph['DESCRIP'] = 'TinyTim ACS model parameters (from acs*.pup and acs*.tab)'
+    ph['HISTORY'] = f'Generated by dev_utils/make_hst_data.py on {datetime.date.today().isoformat()}'
+    for det in ACS_DETECTORS:
+        p = parse_acs_detector(tinytim, det)
+        h = fits.ImageHDU(p['field_aber'], name=f'{det}_FIELD')
+        hh = h.header
+        hh['DETECTOR'] = det
+        hh['CHANNEL'] = p['channel']
+        hh['COMMENT'] = 'Field polynomial for Z4-Z8; array axes (znum, x power, y power)'
+        hh['COMMENT'] = 'Units: microns; divide by CONVERT to get waves at 547 nm'
+        hh['COMMENT'] = 'x = xdet/SCALE_D + FOFFSET; y = (ydet + Y_OFFSET)/SCALE_D + FOFFSET'
+        hh['COMMENT'] = 'xdet, ydet are 0-based detector pixel coordinates'
+        hh['COMMENT'] = 'TinyTim adds Y_OFFSET to ydet for Z5-Z8 only, not for focus (Z4); see ZOFFSET'
+        hh['SCALE_D'] = (p['scale_d'], 'Pixels per unit of polynomial argument')
+        hh['FOFFSET'] = (ACS_FIELD_OFFSET, 'Constant added to polynomial arguments')
+        hh['Y_OFFSET'] = (p['y_offset'], 'Pixels added to 0-based ydet (Z5-Z8 only)')
+        hh['ZOFFSET'] = (False, 'Y_OFFSET also applied to focus Z4 (TinyTim: no)')
+        hh['CONVERT'] = (ACS_CONVERT, 'Divide polynomial value by this to get waves at 547 nm')
+        hh['ZREFWAVE'] = (p['zernike_ref_wave_nm'], 'Reference wavelength of Zernike table [nm]')
+        hh['ROT_DEG'] = (p['rotation_deg'], 'TinyTim camera rotation [deg]')
+        hh['PIXSCALE'] = (p['pixel_size_arcsec'], 'TinyTim nominal pixel size [arcsec]')
+        hh['WAVEMIN'] = (p['wave_range_nm'][0], 'Minimum detector wavelength [nm]')
+        hh['WAVEMAX'] = (p['wave_range_nm'][1], 'Maximum detector wavelength [nm]')
+        hh['REF_X'] = (p['ref_xy'][0], 'TinyTim reference detector X (0-based)')
+        hh['REF_Y'] = (p['ref_xy'][1], 'TinyTim reference detector Y (0-based)')
+        hh['REF_V2'] = (p['ref_v2v3'][0], 'TT pupil-frame V2 of ref pos [arcsec]')
+        hh['REF_V3'] = (p['ref_v2v3'][1], 'TT pupil-frame V3 of ref pos [arcsec]')
+        hh['CEN_V2'] = (p['center_v2v3'][0], 'TT pupil-frame V2 of camera center [arcsec]')
+        hh['CEN_V3'] = (p['center_v2v3'][1], 'TT pupil-frame V3 of camera center [arcsec]')
+        hh['OTA_EPS'] = (p['ota_secondary_radius'], 'OTA central obscuration radius / R')
+        hh['SPIDER_W'] = (p['ota_spider_width'], 'OTA spider full width / R')
+        if 'lyot' in p:
+            ly = p['lyot']
+            hh['LY_ROUT'] = (ly['outer_radius'], 'Lyot stop outer radius / R')
+            hh['LY_EPS'] = (ly['secondary_radius'], 'Lyot stop central obscuration / R')
+            hh['LY_SPID'] = (ly['spider_width'], 'Lyot stop spider full width / R')
+            hh['LY_PAD'] = (ly['pad_radius'], 'Lyot stop pad radius / R')
+            hh['LY_SHIFT'] = (ly['shift'], 'Lyot stop shift / R (applied at +/-)')
+            hh['LY_ANGLE'] = (ly['angle_deg'], 'Lyot stop shift direction [deg]')
+        hdus.append(h)
+
+        hd = fits.ImageHDU(p['distortion'], name=f'{det}_IDC')
+        hd.header['COMMENT'] = 'TinyTim distortion polynomials (14 terms each, order y, x, y^2, xy, x^2, ...)'
+        hd.header['COMMENT'] = 'Rows: xy_to_xc, xy_to_yc, xcyc_to_x, xcyc_to_y; x, y = pixels from REF_X, REF_Y'
+        hd.header['COMMENT'] = 'xc, yc in arcsec. Used only to reproduce a TinyTim quirk, not for distortion (SIAF is)'
+        hdus.append(hd)
+
+        hdus.append(fits.ImageHDU(p['ota_pads'], name=f'{det}_PADS'))
+        hdus[-1].header['COMMENT'] = 'Rows: pad (V3, V2, radius/R)'
+        hz = fits.ImageHDU(p['static_zernikes'], name=f'{det}_ZSTATIC')
+        hz.header['COMMENT'] = 'Static Zernikes Z1..Zn, RMS waves at 547 nm (annular); index 0 = Z1'
+        hdus.append(hz)
+        if 'kernels' in p:
+            hk = fits.ImageHDU(p['kernels'], name=f'{det}_KERNEL')
+            hk.header['COMMENT'] = 'CCD charge diffusion 3x3 kernels at wavelengths in WAVE#'
+            for i, w in enumerate(p['kernel_waves_um'], 1):
+                hk.header[f'WAVE{i}'] = (w, 'microns')
+            hdus.append(hk)
+            hf = fits.ImageHDU(p['kfield_coeffs'], name=f'{det}_KFIELD')
+            hf.header['COMMENT'] = 'Field-dependent Gaussian sigma polynomials (6x6) at wavelengths in WAVE#'
+            hf.header['COMMENT'] = 'Argument scaling as for the aberration polynomials (SCALE_D, FOFFSET, Y_OFFSET)'
+            for i, w in enumerate(p['kfield_waves_um'], 1):
+                hf.header[f'WAVE{i}'] = (w, 'microns')
+            hdus.append(hf)
+    os.makedirs(os.path.join(outdir, 'ACS'), exist_ok=True)
+    fits.HDUList(hdus).writeto(os.path.join(outdir, 'ACS', 'ACS_tinytim_model.fits'), overwrite=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--tinytim', required=True, help='Directory containing the TinyTim source files')
@@ -250,7 +395,9 @@ def main():
     write_mirror_maps(args.tinytim, args.outdir)
     rows = write_filters(args.tinytim, args.outdir)
     write_model(args.tinytim, args.outdir)
-    print(f'Wrote HST data under {args.outdir} ({len(rows)} filters)')
+    acs_rows = write_filters(args.tinytim, args.outdir, instrument='ACS')
+    write_acs_model(args.tinytim, args.outdir)
+    print(f'Wrote HST data under {args.outdir} ({len(rows)} WFC3 filters, {len(acs_rows)} ACS filters)')
 
 
 if __name__ == '__main__':

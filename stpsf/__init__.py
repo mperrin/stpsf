@@ -128,6 +128,6 @@ from .opds import enable_adjustable_ote  # noqa
 
 from .roman import WFI  # noqa
 
-from .hst import WFC3  # noqa
+from .hst import ACS, WFC3  # noqa
 
 from .match_data import setup_sim_to_match_file  # noqa
