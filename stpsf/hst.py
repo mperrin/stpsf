@@ -4,7 +4,7 @@ HST Instruments
 ===============
 
 A re-implementation of the TinyTim optical model for the Hubble Space Telescope, built on poppy and
-the STPSF instrument framework. Currently this covers WFC3 (IR and UVIS channels).
+the STPSF instrument framework. Currently this covers WFC3 (IR and UVIS channels) and ACS (WFC1, WFC2 and SBC; HRC is not yet implemented).
 
 WARNING: Work in progress. The goal of this first phase is to reproduce TinyTim's outputs, *not* to improve on
 them. Where TinyTim does something questionable, we do the same by default and flag it below.
@@ -33,7 +33,10 @@ Data files (not yet in the released STPSF data package)
 Generated from a TinyTim installation by ``dev_utils/make_hst_data.py``, written under ``$STPSF_PATH``:
 ``HST/HST_{primary,secondary}_mirror_map.fits`` (OPD in meters; the primary header gives the pupil radius in map
 pixels), and ``WFC3/`` with ``filters.tsv``, ``filters/*_throughput.fits`` and ``WFC3_tinytim_model.fits``
-(field polynomials, static Zernikes, pad geometry, detector kernels, per detector).
+(field polynomials, static Zernikes, pad geometry, detector kernels, per detector), and likewise ``ACS/`` with
+``ACS_tinytim_model.fits`` (WFC1, WFC2, SBC, and the stored but unused HRC and HRC_OFFSPOT). ACS field polynomials
+use the argument ``xdet/d + 4`` (dimensionless, ``d`` = 40.96 pixels for WFC, 10.24 for SBC/HRC), and for WFC1
+the y coordinate gets +2048 for Z5-Z8 only; both are TinyTim conventions reproduced as-is.
 
 Conventions and TinyTim quirks to be aware of
 ---------------------------------------------
@@ -475,22 +478,23 @@ def _load_tinytim_model(path):
     """
     model = {}
     with fits.open(path) as hdul:
-        detectors = sorted({ext.name.split('_')[0] for ext in hdul[1:]})
+        detectors = [ext.name[: -len('_FIELD')] for ext in hdul[1:] if ext.name.endswith('_FIELD')]
         for det in detectors:
             hdr = hdul[f'{det}_FIELD'].header
             entry = {
                 'field_coeffs': np.array(hdul[f'{det}_FIELD'].data),
                 'pads': np.array(hdul[f'{det}_PADS'].data),
                 'static_zernikes': np.array(hdul[f'{det}_ZSTATIC'].data),
-                'kernels': np.array(hdul[f'{det}_KERNEL'].data),
-                'kernel_waves_um': np.array(
-                    [hdul[f'{det}_KERNEL'].header[f'WAVE{i + 1}'] for i in range(hdul[f'{det}_KERNEL'].data.shape[0])]
-                ),
-                'kfield_coeffs': np.array(hdul[f'{det}_KFIELD'].data),
-                'kfield_waves_um': np.array(
-                    [hdul[f'{det}_KFIELD'].header[f'WAVE{i + 1}'] for i in range(hdul[f'{det}_KFIELD'].data.shape[0])]
-                ),
             }
+            if f'{det}_KERNEL' in hdul:  # absent for detectors without a kernel (e.g. ACS/SBC)
+                entry['kernels'] = np.array(hdul[f'{det}_KERNEL'].data)
+                entry['kernel_waves_um'] = np.array(
+                    [hdul[f'{det}_KERNEL'].header[f'WAVE{i + 1}'] for i in range(hdul[f'{det}_KERNEL'].data.shape[0])]
+                )
+                entry['kfield_coeffs'] = np.array(hdul[f'{det}_KFIELD'].data)
+                entry['kfield_waves_um'] = np.array(
+                    [hdul[f'{det}_KFIELD'].header[f'WAVE{i + 1}'] for i in range(hdul[f'{det}_KFIELD'].data.shape[0])]
+                )
             entry.update({key.lower(): hdr[key] for key in hdr if key not in ('XTENSION', 'BITPIX', 'PCOUNT', 'GCOUNT')
                           and not key.startswith(('NAXIS', 'COMMENT', 'EXTNAME'))})
             model[det] = entry
@@ -528,26 +532,144 @@ class HSTInstrument(stpsf_core.SpaceTelescopeInstrument):
     """
 
     telescope = 'HST'
-    _default_detector = None  # set in subclasses; used to choose the initial pixel scale
+    # The following are set in subclasses
+    _default_detector = None  # used to choose the initial pixel scale
+    _DETECTOR_APERTURES = {}  # detector name -> SIAF aperture name
+    _DETECTOR_CHANNELS = {}  # detector name -> channel name
+    _DEFAULT_DETECTOR_FOR_CHANNEL = {}  # channel name -> detector selected when switching to that channel
+    _NOMINAL_PIXELSCALES = {}  # detector name -> TinyTim nominal pixel scale in arcsec
+    _detector_sizes = {}  # detector name -> NPIXELS as (ny, nx), or an int for square detectors
+    _model_filename = None  # name of the TinyTim model file in the instrument's data directory
+    _filter_file_channel_prefix = False  # whether filter files are named <CHANNEL>_<FILTER>_throughput.fits
 
-    def __init__(self, name, pixelscale=None):
+    def __init__(self, name, pixelscale=None, use_tinytim_pixelscale=False):
+        # Set these up before the superclass __init__, so the overridden filter setter works when called from there
+        self.auto_channel = False
+        self.use_tinytim_pixelscale = use_tinytim_pixelscale
+        self._check_data_present(name)
         self.siaf = stpsf_core.get_siaf_with_caching('HST')
         if pixelscale is None:
             pixelscale = self._default_pixelscale(self._default_detector)
 
         super().__init__(name, pixelscale=pixelscale)
         self.pupil_radius = constants.HST_PUPIL_DIAMETER / 2 * u.meter
-        # Analytic OTA pupil; OPD maps and the IR cold mask are separate planes added in get_optical_system
+        # Analytic OTA pupil; OPD maps and the IR cold mask are separate planes added in get_optical_system.
+        # Its rotation is set from the TinyTim model for the current detector in get_optical_system.
         self.pupil = HSTPupil(radius=self.pupil_radius.to_value(u.m), rotation=constants.HST_TINYTIM_WFC3_ROTATION)
-        self._aperturename = None
         self.despace_microns = 0.0  # secondary mirror despace; adds focus to the aberrations
         self.include_si_wfe = True  # include the instrument's field-dependent aberrations, as for JWST
         self.tinytim_skip_zero_terms = True  # reproduce TinyTim, which drops field terms whose static value is 0
         self.tinytim_wavelengths = False  # use TinyTim's wavelengths and weights rather than nlambda bins
 
+        self._detectors = dict(self._DETECTOR_APERTURES)
+        self._detector = self._default_detector
+        self._aperturename = self._detectors[self._detector]
+        self._detector_npixels = self._detector_sizes[self._detector]
+        self.detector_position = self._default_detector_position()
+        self._update_rotation()
+        self.auto_channel = True
+
+    # ---- data handling
+    def _check_data_present(self, name):
+        base = utils.get_stpsf_data_path()
+        missing = [d for d in ('HST', name) if not os.path.isdir(os.path.join(base, d))]
+        if missing:
+            raise IOError(
+                f"HST/{name} data directories {missing} not found in {base}. These are generated from TinyTim files "
+                "by dev_utils/make_hst_data.py and are not yet part of the released STPSF data package."
+            )
+
+    @property
+    def _tinytim_model(self):
+        """TinyTim model parameters for all detectors of this instrument, keyed by detector name"""
+        return _load_tinytim_model(os.path.join(self._datapath, self._model_filename))
+
+    def _get_filters(self):
+        """Filters of the channels this class models. ``filters.tsv`` may list other channels' filters too (e.g. the
+        ACS/HRC ones, which are in the data but not modeled); they are ignored."""
+        table = ioascii.read(os.path.join(self._STPSF_basepath, self.name, 'filters.tsv'))
+        channels = set(self._DETECTOR_CHANNELS.values())
+        filter_list, filter_info, self._filter_channels = [], {}, {}
+        for row in table:
+            if row['channel'] not in channels:
+                continue
+            prefix = f"{row['channel']}_" if self._filter_file_channel_prefix else ''
+            filename = os.path.join(
+                self._STPSF_basepath, self.name, 'filters', f"{prefix}{row['filter']}_throughput.fits"
+            )
+            filter_info[row['filter']] = stpsf_core.Filter(
+                name=row['filter'], filename=filename, default_nlambda=row['nlambda']
+            )
+            filter_list.append(row['filter'])
+            self._filter_channels[row['filter']] = row['channel']
+        return filter_list, filter_info
+
+    @property
+    def channel(self):
+        """Current channel. Not directly settable; set the filter or detector."""
+        return self._DETECTOR_CHANNELS[self._detector]
+
+    @channel.setter
+    def channel(self, value):
+        raise RuntimeError(f'{self.name} channel is not directly settable; set filter or detector instead.')
+
+    def _update_rotation(self):
+        """Set ``_rotation`` to the TinyTim camera rotation (clockwise, degrees) of the current detector.
+
+        As for the JWST instruments this attribute is updated when the detector changes, but note that for HST it is
+        TinyTim's rotation of the camera relative to the OTA frame, which the pupil, mirror map and aberration
+        elements apply themselves; no rotation plane is added to the optical system.
+        """
+        self._rotation = self._tinytim_model[self._detector]['rot_deg']
+
+    # ---- detector / pixel scale
     def _default_pixelscale(self, detector):
-        """Default pixel scale in arcsec/pixel for the given detector. Implemented in subclasses."""
-        raise NotImplementedError('needs to be subclassed.')
+        """Default pixel scale in arcsec/pixel: the mean SIAF scale, or TinyTim's nominal value if requested"""
+        if self.use_tinytim_pixelscale:
+            return self._NOMINAL_PIXELSCALES[detector]
+        return self._get_pixelscale_from_apername(self._DETECTOR_APERTURES[detector])
+
+    def _set_detector(self, value):
+        if value == self._detector:
+            return
+        old_default_scale = self._default_pixelscale(self._detector)
+        self._detector = value
+        self._detector_npixels = self._detector_sizes[value]
+        self.aperturename = self._detectors[value]
+        if self.pixelscale == old_default_scale:
+            self.pixelscale = self._default_pixelscale(value)
+            _log.info(f'{self.name} pixel scale switched to {self.pixelscale:.5f} arcsec/pixel for detector {value}.')
+        self._update_rotation()
+        self.detector_position = self._default_detector_position()
+
+    def _switch_channel(self, channel):
+        """Switch channel, keeping the current detector when it is already in that channel"""
+        if self.channel == channel:
+            return
+        if channel not in self._DEFAULT_DETECTOR_FOR_CHANNEL:
+            raise ValueError(f'Invalid {self.name} channel name: {channel}')
+        _log.debug(f'Automatically changing {self.name} channel to {channel}')
+        self._set_detector(self._DEFAULT_DETECTOR_FOR_CHANNEL[channel])
+
+    @stpsf_core.SpaceTelescopeInstrument.filter.setter
+    def filter(self, value):
+        """Set the filter, switching channel automatically unless ``auto_channel`` is False"""
+        super(HSTInstrument, self.__class__).filter.__set__(self, value)
+        if self.auto_channel:
+            self._switch_channel(self._filter_channels[self._filter])
+
+    @stpsf_core.SpaceTelescopeInstrument.detector.setter
+    def detector(self, value):
+        """Set the detector. This switches channel if needed and resets ``detector_position`` to the center of the
+        new detector."""
+        value = self._normalize_detector_name(value.upper())
+        if value not in self.detector_list:
+            raise ValueError('Invalid detector. Valid detector names are: {}'.format(', '.join(self.detector_list)))
+        self._set_detector(value)
+
+    def _normalize_detector_name(self, value):
+        """Hook for subclasses to accept synonyms of detector names"""
+        return value
 
     def _get_pixelscale_from_apername(self, apername):
         """Mean pixel scale of a SIAF aperture. HST apertures do not define XSciScale/YSciScale, so it is
@@ -702,6 +824,7 @@ class HSTInstrument(stpsf_core.SpaceTelescopeInstrument):
         hdu.header.add_history('Applied detector interpixel capacitance (IPC) model, from TinyTim')
 
     def get_optical_system(self, *args, **kwargs):
+        self.pupil.rotation_cw = self._rotation
         optsys = super().get_optical_system(*args, **kwargs)
         # The OTA mirror OPDs follow the pupil. The SI aberrations (added by the base class) come after them.
         primary, secondary = self._get_mirror_map_planes()
@@ -709,9 +832,7 @@ class HSTInstrument(stpsf_core.SpaceTelescopeInstrument):
         self._extra_keywords['TEL_WFE'] = (self._rms_opd_nm(self.pupil, primary, secondary),
                                            '[nm] Telescope pupil RMS wavefront error')
         if self.channel == 'IR':
-            cold_mask = WFC3IRColdMask(
-                radius=self.pupil_radius.to_value(u.m), rotation=constants.HST_TINYTIM_WFC3_ROTATION
-            )
+            cold_mask = WFC3IRColdMask(radius=self.pupil_radius.to_value(u.m), rotation=self._rotation)
             optsys.planes.insert(len(optsys.planes) - 1, cold_mask)  # just before the detector
         return optsys
 
@@ -740,7 +861,7 @@ class HSTInstrument(stpsf_core.SpaceTelescopeInstrument):
             for a, a_ref in ((v2, v2_ref), (v3, v3_ref))
         )
         radius = self.pupil_radius.to_value(u.m)
-        rotation = constants.HST_TINYTIM_WFC3_ROTATION
+        rotation = self._rotation
         return (
             HSTMirrorMap(primary_map, radius_pix, radius=radius, rotation=rotation, name='HST primary mirror map'),
             HSTMirrorMap(secondary_map, radius_pix, shift=shift, radius=radius, rotation=rotation,
@@ -760,11 +881,15 @@ class HSTInstrument(stpsf_core.SpaceTelescopeInstrument):
         coeffs[4] = round(coeffs.get(4, 0.0) + constants.HST_DESPACE_FOCUS_WAVES_PER_MICRON * self.despace_microns, 6)
         if coeffs[4] == 0 and not self.tinytim_skip_zero_terms:
             coeffs[4] = 1e-12
-        x = self.detector_position[0] / model['scale_d']
-        y = (self.detector_position[1] + model['y_offset']) / model['scale_d']
+        foffset = model.get('foffset', 0.0)  # ACS polynomials are in x/d + 4
+        yoff = model['y_offset']
+        x = self.detector_position[0] / model['scale_d'] + foffset
         for k, j in enumerate((4, 5, 6, 7, 8)):
             if coeffs.get(j, 0.0) == 0:
                 continue
+            # TinyTim's ACS WFC1 adds the y offset for Z5-Z8 only, not for focus
+            y_pix = self.detector_position[1] + (yoff if (j != 4 or model.get('zoffset', True)) else 0)
+            y = y_pix / model['scale_d'] + foffset
             field = np.polynomial.polynomial.polyval2d(x, y, model['field_coeffs'][k]) / model['convert']
             coeffs[j] = coeffs.get(j, 0.0) + field
         return coeffs
@@ -775,7 +900,7 @@ class HSTInstrument(stpsf_core.SpaceTelescopeInstrument):
             return None
         return HSTAnnularZernikeWFE(
             self._get_field_zernikes(), radius=self.pupil_radius.to_value(u.m),
-            rotation=constants.HST_TINYTIM_WFC3_ROTATION, name=f'{self.name} aberrations',
+            rotation=self._rotation, name=f'{self.name} aberrations',
         )
 
     def _addAdditionalOptics(self, optsys, oversample=2):
@@ -821,44 +946,16 @@ class WFC3(HSTInstrument):
     _detector_sizes = {'IR': 1014, 'UVIS1': (2048, 4096), 'UVIS2': (2048, 4096)}
     _default_detector = 'IR'
     _DETECTOR_APERTURES = {'IR': 'IIRFIX', 'UVIS1': 'IUVIS1FIX', 'UVIS2': 'IUVIS2FIX'}
+    _DETECTOR_CHANNELS = {'IR': 'IR', 'UVIS1': 'UVIS', 'UVIS2': 'UVIS'}
+    _DEFAULT_DETECTOR_FOR_CHANNEL = {'IR': 'IR', 'UVIS': 'UVIS1'}
+    _NOMINAL_PIXELSCALES = {'IR': 0.13, 'UVIS1': 0.04, 'UVIS2': 0.04}
     _model_filename = 'WFC3_tinytim_model.fits'
 
     def __init__(self, use_tinytim_pixelscale=False):
-        # Set these up before the superclass __init__, so the overridden filter setter works when called from there
-        self.auto_channel = False
-        self.use_tinytim_pixelscale = use_tinytim_pixelscale
+        super().__init__('WFC3', use_tinytim_pixelscale=use_tinytim_pixelscale)
 
-        self._check_data_present()
-        super().__init__('WFC3')
-
-        self._detectors = dict(self._DETECTOR_APERTURES)
-        self._detector = 'IR'
-        self._aperturename = self._detectors['IR']
-        self._detector_npixels = self._detector_sizes['IR']
-        self.detector_position = self._default_detector_position()
-
-        self.auto_channel = True
-
-    # ---- data handling
-    def _check_data_present(self):
-        base = utils.get_stpsf_data_path()
-        missing = [d for d in ('HST', 'WFC3') if not os.path.isdir(os.path.join(base, d))]
-        if missing:
-            raise IOError(
-                f"HST/WFC3 data directories {missing} not found in {base}. These are generated from TinyTim files by "
-                "dev_utils/make_hst_data.py and are not yet part of the released STPSF data package."
-            )
-
-    @property
-    def _tinytim_model(self):
-        """TinyTim model parameters for all three WFC3 detectors, keyed by detector name"""
-        return _load_tinytim_model(os.path.join(self._datapath, self._model_filename))
-
-    def _get_filters(self):
-        filter_list, filter_info = super()._get_filters()
-        table = ioascii.read(os.path.join(self._STPSF_basepath, self.name, 'filters.tsv'))
-        self._filter_channels = {row['filter']: row['channel'] for row in table}
-        return filter_list, filter_info
+    def _normalize_detector_name(self, value):
+        return 'UVIS1' if value == 'UVIS' else value  # 'UVIS' is accepted as a synonym for 'UVIS1'
 
     @property
     def ir_filter_list(self):
@@ -870,64 +967,54 @@ class WFC3(HSTInstrument):
         """Filters of the UVIS channel"""
         return [f for f in self.filter_list if self._filter_channels[f] == 'UVIS']
 
-    # ---- channel / detector / pixel scale
+
+class ACS(HSTInstrument):
+    """
+    A class modeling the optics of the Hubble Space Telescope's Advanced Camera for Surveys.
+
+    ACS has three channels modeled here: the Wide Field Channel (``WFC``) with two chips, detectors ``WFC1``
+    (upper) and ``WFC2`` (lower), and the Solar Blind Channel (``SBC``) with detector ``SBC``. The High Resolution
+    Channel (HRC, inoperative since 2007) is not modeled, although its TinyTim parameters are kept in the data files.
+    Note that the ACS ``WFC`` channel is unrelated to WFC3.
+
+    The channel is selected automatically as for `WFC3`: setting the detector sets the channel, and setting a
+    filter switches to the channel containing that filter (going to WFC selects ``WFC1``; switching between WFC
+    filters keeps the current chip), unless ``auto_channel = False``. The channel is read-only. Changing the
+    detector resets ``detector_position`` to the center of the new detector (0-based X, Y within the chip).
+
+    Field-dependent aberrations (Z4-Z8) come from 2-D polynomials of detector position, as in TinyTim: the polynomial
+    argument is ``x = xdet/d + 4`` (with ``d`` = 40.96 pixels for WFC and 10.24 for SBC), and for WFC1 the
+    y position has 2048 added, for Z5-Z8 but not for focus.
+
+    Parameters
+    ----------
+    use_tinytim_pixelscale : bool
+        If False (default) the pixel scale is the mean scale of the SIAF aperture. If True use TinyTim's nominal
+        values (0.0495 arcsec for WFC, 0.030 arcsec for SBC).
+    """
+
+    _detector_sizes = {'WFC1': (2048, 4096), 'WFC2': (2048, 4096), 'SBC': 1024}
+    _default_detector = 'WFC1'
+    _DETECTOR_APERTURES = {'WFC1': 'JWFC1FIX', 'WFC2': 'JWFC2FIX', 'SBC': 'JSBCFIX'}
+    _DETECTOR_CHANNELS = {'WFC1': 'WFC', 'WFC2': 'WFC', 'SBC': 'SBC'}
+    _DEFAULT_DETECTOR_FOR_CHANNEL = {'WFC': 'WFC1', 'SBC': 'SBC'}
+    _NOMINAL_PIXELSCALES = {'WFC1': 0.0495, 'WFC2': 0.0495, 'SBC': 0.030}
+    _model_filename = 'ACS_tinytim_model.fits'
+    _filter_file_channel_prefix = True  # filter names are shared between channels, so the files are not
+
+    def __init__(self, use_tinytim_pixelscale=False):
+        super().__init__('ACS', use_tinytim_pixelscale=use_tinytim_pixelscale)
+
+    def _normalize_detector_name(self, value):
+        return 'WFC1' if value == 'WFC' else value  # 'WFC' is accepted as a synonym for 'WFC1'
+
     @property
-    def channel(self):
-        """Current channel, 'IR' or 'UVIS'. Not directly settable; set the filter or detector."""
-        return 'IR' if self._detector == 'IR' else 'UVIS'
+    def wfc_filter_list(self):
+        """Filters of the WFC channel"""
+        return [f for f in self.filter_list if self._filter_channels[f] == 'WFC']
 
-    @channel.setter
-    def channel(self, value):
-        raise RuntimeError('WFC3 channel is not directly settable; set filter or detector instead.')
+    @property
+    def sbc_filter_list(self):
+        """Filters of the SBC channel"""
+        return [f for f in self.filter_list if self._filter_channels[f] == 'SBC']
 
-    def _default_pixelscale(self, detector):
-        if self.use_tinytim_pixelscale:
-            return 0.13 if detector == 'IR' else 0.04
-        return self._get_pixelscale_from_apername(self._DETECTOR_APERTURES[detector])
-
-    @stpsf_core.SpaceTelescopeInstrument.detector.setter
-    def detector(self, value):
-        """Set the detector ('IR', 'UVIS1' or 'UVIS2'). 'UVIS' is accepted as a synonym for 'UVIS1'.
-
-        This switches channel if needed and resets ``detector_position`` to the center of the new detector.
-        """
-        value = value.upper()
-        if value == 'UVIS':
-            value = 'UVIS1'
-        if value not in self.detector_list:
-            raise ValueError('Invalid detector. Valid detector names are: {}'.format(', '.join(self.detector_list)))
-        self._set_detector(value)
-
-    def _set_detector(self, value):
-        if value == self._detector:
-            return
-        old_default_scale = self._default_pixelscale(self._detector)
-        self._detector = value
-        self._detector_npixels = self._detector_sizes[value]
-        self._update_aperturename()
-        if self.pixelscale == old_default_scale:
-            self.pixelscale = self._default_pixelscale(value)
-            _log.info(f'WFC3 pixel scale switched to {self.pixelscale:.5f} arcsec/pixel for detector {value}.')
-        self.detector_position = self._default_detector_position()
-
-    def _switch_channel(self, channel):
-        """Switch to the IR or UVIS channel, keeping the current UVIS chip when already in UVIS."""
-        if self.channel == channel:
-            return
-        _log.debug(f'Automatically changing WFC3 channel to {channel}')
-        if channel == 'IR':
-            self._set_detector('IR')
-        elif channel == 'UVIS':
-            self._set_detector('UVIS1')
-        else:
-            raise ValueError(f'Invalid WFC3 channel name: {channel}')
-
-    def _update_aperturename(self):
-        self.aperturename = self._detectors[self._detector]
-
-    @stpsf_core.SpaceTelescopeInstrument.filter.setter
-    def filter(self, value):
-        """Set the filter, switching channel automatically unless ``auto_channel`` is False"""
-        super(WFC3, self.__class__).filter.__set__(self, value)
-        if self.auto_channel:
-            self._switch_channel(self._filter_channels[self._filter])

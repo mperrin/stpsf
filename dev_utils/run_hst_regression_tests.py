@@ -156,7 +156,7 @@ def test_wfc3_field_zernikes_vs_tinytim_manifest():
     (4 decimals); Z4 is applied only with ``tinytim_skip_zero_terms = False``, see ``_get_field_zernikes``"""
     ref_dir, _ = _tinytim_inputs()
     with open(os.path.join(ref_dir, 'MANIFEST.csv')) as f:
-        rows = list(csv.DictReader(f))
+        rows = [row for row in csv.DictReader(f) if row['camera'] in ('ir', 'uvis1', 'uvis2')]
     try:
         wfc3 = stpsf.WFC3()
     except IOError:
