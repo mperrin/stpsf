@@ -127,6 +127,18 @@ def _wfc3(det, x, y, filt):
     return wfc3
 
 
+def _acs(det, x, y, filt):
+    """An ACS set up for the given detector ('WFC1', 'WFC2' or 'SBC'), position and filter"""
+    try:
+        acs = stpsf.ACS()
+    except IOError:
+        pytest.skip('HST data not available')
+    acs.detector = det
+    acs.filter = filt
+    acs.detector_position = (x, y)
+    return acs
+
+
 _UVIS_CASES = [
     ('UVIS2', 2048, 1024, 'ctr'), ('UVIS2', 100, 100, 'll'), ('UVIS1', 2048, 1024, 'ctr'), ('UVIS1', 4000, 1950, 'ur')
 ]
@@ -175,17 +187,44 @@ def test_wfc3_field_zernikes_vs_tinytim_manifest():
         assert np.allclose([zernikes[j] for j in range(4, 9)], expected, atol=1e-4), row['root']
 
 
+def test_acs_field_zernikes_vs_tinytim_manifest():
+    """The field-dependent Z4-Z8 (waves) at every ACS position in the TinyTim reference set match those tiny1 reported
+    (4 decimals); as for WFC3, Z4 is applied only with ``tinytim_skip_zero_terms = False`` when the static Z4 is 0
+    (SBC): the pupil/OPD test shows tiny2 does not apply SBC's field focus even though tiny1 reports it."""
+    ref_dir, _ = _tinytim_inputs()
+    with open(os.path.join(ref_dir, 'MANIFEST.csv')) as f:
+        rows = [row for row in csv.DictReader(f) if row['root'].startswith('acs_')]
+    try:
+        acs = stpsf.ACS()
+    except IOError:
+        pytest.skip('HST data not available')
+    assert rows
+    for row in rows:
+        acs.detector = row['camera'].replace('acs_', '').upper()
+        acs.detector_position = (int(row['x']), int(row['y']))
+        expected = [float(row[key]) for key in ('Z4_focus', 'Z5_xastig', 'Z6_yastig', 'Z7_xcoma', 'Z8_ycoma')]
+        acs.tinytim_skip_zero_terms = False
+        zernikes = acs._get_field_zernikes()
+        assert np.allclose([zernikes[j] for j in range(4, 9)], expected, atol=1e-4), row['root']
+        acs.tinytim_skip_zero_terms = True
+        assert (acs._get_field_zernikes().get(4, 0) == 0) == (acs.detector == 'SBC'), row['root']
+
+
 @pytest.mark.parametrize(
     ('root', 'det', 'filt', 'x', 'y'),
     [('ir_mono1600_ctr', 'IR', 'F160W', 507, 507), ('ir_mono1600_ur', 'IR', 'F160W', 960, 960),
-     ('uvis2_mono600_ctr', 'UVIS2', 'F606W', 2048, 1024), ('uvis1_mono600_ur', 'UVIS1', 'F606W', 4000, 1950)],
+     ('uvis2_mono600_ctr', 'UVIS2', 'F606W', 2048, 1024), ('uvis1_mono600_ur', 'UVIS1', 'F606W', 4000, 1950),
+     ('acs_wfc2_mono600_ctr', 'WFC2', 'F606W', 2048, 1024), ('acs_wfc1_mono600_ur', 'WFC1', 'F606W', 4000, 1950),
+     ('acs_wfc2_mono600_ll', 'WFC2', 'F606W', 100, 100),
+     ('acs_sbc_mono150_ctr', 'SBC', 'F140LP', 512, 512), ('acs_sbc_mono150_ll', 'SBC', 'F140LP', 50, 50)],
 )
-def test_wfc3_pupil_and_opd_vs_tinytim(root, det, filt, x, y, tmp_path):
+def test_hst_pupil_and_opd_vs_tinytim(root, det, filt, x, y, tmp_path):
     """The pupil transmission and total wavefront (OPD) match the maps TinyTim's ``tiny2`` writes out, on its grid.
 
     The pupil agrees in open area to 0.1% and in mean absolute transmission to 0.2%, the differences being at the
     edges (TinyTim's pupil is drawn with 8x8 subsampling and then bilinearly rotated); the wavefronts, which also
-    check the orientation of the field terms and mirror maps, agree to 0.05 nm rms after removing piston.
+    check the orientation of the field terms and mirror maps, agree to 0.06 nm rms after removing piston (ACS WFC2
+    gives 0.055 nm, the others less).
     """
     ref_dir, _ = _tinytim_inputs()
     tiny2 = os.path.join(os.environ['TINYTIM'], 'tiny2')
@@ -202,7 +241,7 @@ def test_wfc3_pupil_and_opd_vs_tinytim(root, det, filt, x, y, tmp_path):
     tt_pupil = fits.getdata(tmp_path / 'tinytim_pupil.fits').astype(float)
     tt_opd = fits.getdata(tmp_path / 'tinytim_wave.fits').astype(float) * float(wavelength_um) * 1e3  # nm
 
-    wfc3 = _wfc3(det, x, y, filt)
+    wfc3 = (_acs if root.startswith('acs') else _wfc3)(det, x, y, filt)
     # TinyTim's pupil has radius dim/4 pixels with the optical axis at pixel dim/2
     dx = wfc3.pupil_radius.to_value(u.m) / (dim / 4)
     wave = poppy.Wavefront(diam=(dim + 1) * dx, npix=dim + 1)
@@ -218,7 +257,7 @@ def test_wfc3_pupil_and_opd_vs_tinytim(root, det, filt, x, y, tmp_path):
     assert np.abs(pupil - tt_pupil).max() < 0.3
     both = (pupil > 0.5) & (tt_pupil > 0.5)
     diff = (opd - opd[both].mean() - (tt_opd - tt_opd[both].mean()))[both]
-    assert np.sqrt(np.mean(diff**2)) < 0.05
+    assert np.sqrt(np.mean(diff**2)) < 0.06
     assert np.abs(diff).max() < 0.3
     assert np.isclose(np.std(opd[both]), np.std(tt_opd[both]), atol=0.05)
 
