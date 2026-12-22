@@ -3250,12 +3250,13 @@ class NIRCam(JWInstrument):
 class NIRSpec(JWInstrument_with_IFU):
     """A class modeling the optics of NIRSpec, in **imaging** mode.
 
-    This is not a substitute for a spectrograph model, but rather a way of simulating a PSF as it
-    would appear with NIRSpec in imaging mode (e.g. for target acquisition).  NIRSpec support is
-    relatively simplistic compared to the other instruments at this point.
+    This class supports simulating NIRSpec PSFs in MOS, IFU, Fixed Slit and imaging (TA) modes.
 
     Relevant attributes include `filter`. In addition to the actual filters, you may select 'IFU' to
-    indicate use of the NIRSpec IFU, in which case use the `monochromatic` attribute to set the simulated wavelength.
+    indicate use of the NIRSpec IFU, 'MOS' to simulate the MOS, or 'FS' for fixed slit (or, equivalently,
+    set the image mask attribute to one of the named fixed slits). For the spectroscopic modes you can
+    use calc_psf with the `monochromatic` attribute to set the simulated wavelength, or use calc_datacube
+    to simulate PSFs across a range of wavelenghts.
 
     If a grating is selected in the pupil, then a rectangular pupil mask 8.41x7.91 m as projected onto the primary
     is added to the optical system. This is an estimate of the pupil stop imposed by the outer edge of the grating
@@ -3267,6 +3268,7 @@ class NIRSpec(JWInstrument_with_IFU):
         SHUTTER_COLUMN in JWST MSA metafiles) rather than detector pixel coordinates. These attributes are None
         in other modes. The shutter V2,V3 position is approximated by interpolating between the corners of the
         SIAF NRS_FULL_MSA<quadrant> aperture (accurate to ~0.3 arcsec).
+
         Setting .mode to 'FS' (or setting .image_mask to a fixed slit name) enables Fixed Slit mode, in which the
         field position is set to the V2,V3 reference position of the corresponding SIAF NRS_<slit>_SLIT aperture.
 

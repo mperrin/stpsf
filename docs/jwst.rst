@@ -354,30 +354,29 @@ NIRSpec
 Imaging and spectroscopy
 ------------------------
 
-STPSF models the optics of NIRSpec, mostly in **imaging** mode or for monochromatic PSFs that can be assembled into spectra using other tools.
+STPSF models the optics of NIRSpec in its fixed slit, MSA (multi-object spectroscopy) and IFU modes, plus imaging (for target acquisition) .
+Monochromatic PSFs can be computed for any of these, and ``calc_datacube`` can produce PSFs at multiple wavelengths.
+This is not a full spectrograph model: STPSF does not compute *dispersed* spectroscopic PSFs, so
+other software must be used to assemble monochromatic PSFs into spectra.
 
-This is not a substitute for a spectrograph model, but rather a way of
-simulating a PSF as it would appear with NIRSpec in imaging mode (e.g. for
-target acquisition).  It can also be used to produce monochromatic PSFs
-appropriate for spectroscopic modes, but other software must be used for
-assembling those monochromatic PSFs into a spectrum.
-
-Slits: STPSF includes models of each of the fixed slits in NIRSpec (S200A1, S1600A1, and so forth), plus a
+**Slits:** STPSF includes models of each of the fixed slits in NIRSpec (S200A1, S1600A1, and so forth), plus a
 few patterns with the MSA: (1) a single open shutter, (2) three adjacent
 open shutters to make a mini-slit, and (3) all shutters open at once.
 Other MSA patterns could be added if requested by users.
 
-NIRSpec has four modes, selected with the ``mode`` attribute: ``'imaging'`` (i.e. target acquisition), ``'IFU'``, ``'MSA'`` and ``'FS'`` (fixed slit).
-The mode is set automatically when you select an ``image_mask`` (e.g. a fixed slit name selects ``'FS'``, and an MSA mask selects ``'MSA'``).
-One of the main purposes of these modes is to help model NIRSpec's more complex mapping between detector pixels and field of view positions.
-The field position is used to interpolate the field-dependent OTE and SI WFE models.
-In IFU and FS modes the field position is set to the center position of the relevant aperture.
-In MSA mode the field position is set by specifying a particular MSA shutter via ``msa_quadrant``, ``msa_row`` and ``msa_column`` attributes (as in the
-``SHUTTER_QUADRANT``, ``SHUTTER_ROW`` and ``SHUTTER_COLUMN`` metadata of JWST MSA files).
-The shutter V2,V3 position is approximate (to ~0.3 arcsec).
-In imaging (TA) mode, the field of view is inferred directly from the specified detector pixel coordinates and detector (NRS1/NRS2), in the usual way identical to how
-this works for all the imaging instruments on JWST. For the spectroscopic modes, the selected detector and deteector position values aren't used in the field of view
-calculation (and aren't really used for much at all)
+**Modes:** NIRSpec has four modes, indicated with the ``mode`` attribute: ``'imaging'`` (i.e. target acquisition), ``'IFU'``, ``'MSA'`` and ``'FS'`` (fixed slit).
+The mode is set automatically when you select an ``image_mask`` (e.g. a fixed slit name selects ``'FS'``, and an MSA mask selects ``'MSA'``), or you can set it directly.
+
+**The selected mode sets the field-dependent wavefront error model:**
+The mode determines how the position in the field of view is specified, which in turn is used to interpolate the field-dependent OTE and SI WFE models:
+
+* **imaging**: the field position comes from the detector (NRS1/NRS2) and pixel coordinates, as for all the other JWST imaging instruments.
+* **FS** and **IFU**: the field position is set to the center of the selected slit or IFU aperture. Detector coordinates are not used.
+* **MSA**: the field position is set by the MSA shutter, via the ``msa_quadrant``, ``msa_row`` and ``msa_column`` attributes (the same
+  as the ``SHUTTER_QUADRANT``, ``SHUTTER_ROW`` and ``SHUTTER_COLUMN`` metadata of JWST MSA files), rather than by detector coordinates.
+  These attributes are ``None`` in other modes. The shutter V2,V3 position is approximate (to ~0.3 arcsec).
+
+See :ref:`more_examples_spectroscopy` for example code.
 
 By default the ``pupil_mask`` is set to the "NIRSpec grating" pupil mask.  In
 this case a rectangular pupil mask 8.41x7.91 m as projected onto the primary is
